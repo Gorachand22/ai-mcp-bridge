@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { currentToolCall } from "../core/toolCallContext.js";
 export interface SurgicalEditResult {
   newContent: string;
   replacements: number;
@@ -393,60 +395,114 @@ export function editFileLines(
 
 export interface EditSnapshot {
   path: string;
+  /** Content before the change; null when the file did not exist (or for move records). */
   previousContent: string | null;
   existed: boolean;
   tool: string;
   timestamp: number;
+  /** Operation id: all snapshots of one tool call share it. Filled automatically. */
   groupId?: string;
+  client?: string;
+  /** Set for move records: the file was moved from `path` to `movedTo`. */
+  movedTo?: string;
 }
 
+function toSlash(p: string): string {
+  return p.split("\\").join("/");
+}
+
+export interface EditOperationSummary {
+  id: string;
+  tool: string;
+  client?: string;
+  files: string[];
+  ageSeconds: number;
+}
+
+/**
+ * In-memory undo journal shared by every session. Snapshots are grouped into operations
+ * (one per tool call), so undo restores everything a single call changed.
+ */
 export class EditHistoryStore {
   private readonly stack: EditSnapshot[] = [];
-  private readonly maxEntries: number;
 
-  constructor(maxEntries = 30) {
-    this.maxEntries = maxEntries;
-  }
+  constructor(private readonly maxOperations = 50) {}
 
   private normalizePathKey(filePath: string): string {
-    const unified = filePath.replace(/\\/g, "/");
+    const unified = toSlash(filePath);
     return process.platform === "win32" ? unified.toLowerCase() : unified;
   }
 
   record(snapshot: EditSnapshot): void {
+    const call = currentToolCall();
     this.stack.push({
       ...snapshot,
-      path: snapshot.path.replace(/\\/g, "/"),
+      path: toSlash(snapshot.path),
+      movedTo: snapshot.movedTo ? toSlash(snapshot.movedTo) : undefined,
+      groupId: snapshot.groupId ?? call?.id ?? randomUUID(),
+      client: snapshot.client ?? call?.client,
     });
-    if (this.stack.length > this.maxEntries) {
-      this.stack.shift();
-    }
+    this.trim();
   }
 
-  popLatest(targetPath?: string): EditSnapshot | undefined {
-    if (!targetPath) {
-      return this.stack.pop();
-    }
-    const want = this.normalizePathKey(targetPath);
+  private trim(): void {
+    const ids = [...new Set(this.stack.map((s) => s.groupId))];
+    const excess = ids.length - this.maxOperations;
+    if (excess <= 0) return;
+    const drop = new Set(ids.slice(0, excess));
     for (let i = this.stack.length - 1; i >= 0; i--) {
-      if (this.normalizePathKey(this.stack[i].path) === want) {
-        return this.stack.splice(i, 1)[0];
-      }
+      if (drop.has(this.stack[i]!.groupId)) this.stack.splice(i, 1);
     }
-    return undefined;
   }
 
-  popGroup(groupId: string): EditSnapshot[] {
+  /** Newest operation first. */
+  listOperations(limit = 20): EditOperationSummary[] {
+    const ops = new Map<string, EditOperationSummary>();
+    const now = Date.now();
+    for (let i = this.stack.length - 1; i >= 0; i--) {
+      const s = this.stack[i]!;
+      const id = s.groupId!;
+      let op = ops.get(id);
+      if (!op) {
+        op = { id, tool: s.tool, client: s.client, files: [], ageSeconds: Math.round((now - s.timestamp) / 1000) };
+        ops.set(id, op);
+      }
+      const label = s.movedTo ? `${s.path} -> ${s.movedTo}` : s.path;
+      if (!op.files.includes(label)) op.files.push(label);
+    }
+    return [...ops.values()].slice(0, limit);
+  }
+
+  /**
+   * Removes and returns the snapshots of one operation (newest snapshot first): the latest
+   * operation overall, the latest one touching `targetPath`, or the one with `operationId`.
+   * With `wholeOperation: false` only the newest snapshot for `targetPath` is returned.
+   */
+  popOperation(opts: { targetPath?: string; operationId?: string; wholeOperation?: boolean } = {}): EditSnapshot[] {
+    let index = -1;
+    if (opts.operationId) {
+      index = this.stack.map((s) => s.groupId).lastIndexOf(opts.operationId);
+    } else if (opts.targetPath) {
+      const want = this.normalizePathKey(opts.targetPath);
+      for (let i = this.stack.length - 1; i >= 0 && index < 0; i--) {
+        const s = this.stack[i]!;
+        if (this.normalizePathKey(s.path) === want || (s.movedTo && this.normalizePathKey(s.movedTo) === want)) index = i;
+      }
+    } else {
+      index = this.stack.length - 1;
+    }
+    if (index < 0) return [];
+    if (opts.wholeOperation === false) return this.stack.splice(index, 1);
+    const id = this.stack[index]!.groupId;
     const popped: EditSnapshot[] = [];
     for (let i = this.stack.length - 1; i >= 0; i--) {
-      if (this.stack[i].groupId === groupId) {
-        popped.push(this.stack.splice(i, 1)[0]);
-      }
+      if (this.stack[i]!.groupId === id) popped.push(this.stack.splice(i, 1)[0]!);
     }
     return popped;
   }
 
-  peekGroupPeers(groupId: string): string[] {
-    return this.stack.filter((s) => s.groupId === groupId).map((s) => s.path);
+  /** Puts snapshots back (e.g. when an undo was denied midway). */
+  restore(snapshots: EditSnapshot[]): void {
+    for (const s of [...snapshots].reverse()) this.stack.push(s);
   }
 }

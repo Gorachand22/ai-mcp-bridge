@@ -26,5 +26,18 @@ server.registerTool(
   })
 );
 
+server.registerTool(
+  "env_info",
+  {
+    description: "Report cwd, argv tail and WS_ROOT env (for ${workspaceFolder} substitution tests).",
+    inputSchema: {},
+  },
+  async () => ({
+    content: [
+      { type: "text", text: JSON.stringify({ cwd: process.cwd(), args: process.argv.slice(2), wsRoot: process.env.WS_ROOT ?? null }) },
+    ],
+  })
+);
+
 const transport = new StdioServerTransport();
 await server.connect(transport);

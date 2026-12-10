@@ -18,6 +18,8 @@ export interface DownstreamServerConfig {
   headers?: Record<string, string>;
   disabled?: boolean;
   disabledTools?: string[];
+  /** Seconds to wait for the server to start and list tools (default 30, max 600). */
+  startupTimeoutSeconds?: number;
 }
 
 export interface McpHubConfigFile {
@@ -63,6 +65,8 @@ const CONNECT_TIMEOUT_MS = 30_000;
 
 export class McpHubManager extends EventEmitter {
   private readonly configPath: string;
+  private workspaceRoot?: string;
+  private initialized = false;
   private config: McpHubConfigFile = { mcpServers: {} };
   private rawConfigText = JSON.stringify({ mcpServers: {} }, null, 2);
   private readonly states = new Map<string, DownstreamServerState>();
@@ -82,6 +86,7 @@ export class McpHubManager extends EventEmitter {
   }
 
   async init(): Promise<void> {
+    this.initialized = true;
     try {
       const raw = await fs.readFile(this.configPath, "utf8");
       this.parseAndApplyConfig(raw);
@@ -473,8 +478,34 @@ export class McpHubManager extends EventEmitter {
     await Promise.all(names.map((name) => this.connectServer(name)));
   }
 
+  /**
+   * Primary workspace root, substituted for ${workspaceFolder} in command/args/env/cwd/url so a
+   * downstream server (e.g. Serena) always works on the folder that is open in the IDE.
+   */
+  setWorkspaceRoot(root: string | undefined): void {
+    if (this.workspaceRoot === root) return;
+    this.workspaceRoot = root;
+    if (!this.initialized) return;
+    for (const [name, cfg] of Object.entries(this.config.mcpServers)) {
+      if (JSON.stringify(cfg).includes("${workspaceFolder}")) void this.connectServer(name);
+    }
+  }
+
+  private expand<T>(value: T): T {
+    if (typeof value === "string") {
+      return value.split("${workspaceFolder}").join(this.workspaceRoot ?? process.cwd()) as T;
+    }
+    if (Array.isArray(value)) return value.map((v) => this.expand(v)) as T;
+    if (value && typeof value === "object") {
+      return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, this.expand(v)])) as T;
+    }
+    return value;
+  }
+
   private async connectServer(name: string): Promise<void> {
-    const cfg = this.config.mcpServers[name];
+    const rawCfg = this.config.mcpServers[name];
+    const cfg = rawCfg ? this.expand(rawCfg) : rawCfg;
+    const connectTimeout = Math.min(600, Math.max(5, cfg?.startupTimeoutSeconds ?? CONNECT_TIMEOUT_MS / 1000)) * 1000;
     const state = this.states.get(name);
     if (!cfg || !state) return;
 
@@ -523,7 +554,7 @@ export class McpHubManager extends EventEmitter {
           requestInit: reqInit,
         });
         try {
-          await withTimeout(client.connect(streamTransport), CONNECT_TIMEOUT_MS, name);
+          await withTimeout(client.connect(streamTransport), connectTimeout, name);
           transport = streamTransport;
         } catch (httpErr) {
           await streamTransport.close().catch(() => undefined);
@@ -532,7 +563,7 @@ export class McpHubManager extends EventEmitter {
             requestInit: reqInit,
           });
           try {
-            await withTimeout(client.connect(sseTransport), CONNECT_TIMEOUT_MS, name);
+            await withTimeout(client.connect(sseTransport), connectTimeout, name);
             transport = sseTransport;
           } catch {
             await sseTransport.close().catch(() => undefined);
@@ -559,13 +590,13 @@ export class McpHubManager extends EventEmitter {
             pushLog(line);
           }
         });
-        await withTimeout(client.connect(stdio), CONNECT_TIMEOUT_MS, name);
+        await withTimeout(client.connect(stdio), connectTimeout, name);
         transport = stdio;
       } else {
         throw new Error("Server config missing 'command' or 'url'.");
       }
 
-      const listed = await withTimeout(client.listTools(), CONNECT_TIMEOUT_MS, name);
+      const listed = await withTimeout(client.listTools(), connectTimeout, name);
       const disabledSet = new Set(cfg.disabledTools ?? []);
       const tools: DiscoveredToolInfo[] = (listed.tools ?? []).map((t) => ({
         name: t.name,

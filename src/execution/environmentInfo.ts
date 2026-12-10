@@ -22,7 +22,7 @@ export async function gatherEnvironmentInfo(workspace: WorkspaceManager): Promis
 
   const [npmVersion, pythonVersion, gitVersion, dockerAvailable] = await Promise.all([
     runVersionCommand("npm --version"),
-    runVersionCommand("python --version"),
+    detectPython().then((p) => p?.version ?? null),
     runVersionCommand("git --version"),
     checkDocker(),
   ]);
@@ -103,6 +103,39 @@ async function runVersionCommand(command: string): Promise<string | null> {
       resolve(out.trim() || null);
     });
   });
+}
+
+export interface PythonInfo {
+  path: string;
+  version: string;
+}
+
+/**
+ * Finds a real Python interpreter without side effects. On Windows, `python` may resolve to
+ * the Microsoft Store alias (WindowsApps) or the Python Install Manager shim (PyManager), which can
+ * start installing Python into the current directory. Those aliases are skipped.
+ */
+export async function detectPython(): Promise<PythonInfo | null> {
+  if (process.platform !== "win32") {
+    const version = await runVersionCommand("python3 --version || python --version");
+    return version ? { path: "python3", version } : null;
+  }
+  const where = await runVersionCommand("where python");
+  const candidates = (where ?? "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.toLowerCase().endsWith("python.exe") && !isLauncherShim(l));
+  for (const candidate of candidates) {
+    const version = await runVersionCommand(`"${candidate}" --version`);
+    if (version) return { path: candidate, version };
+  }
+  return null;
+}
+
+/** Store aliases and the Python Install Manager shim install/update Python when invoked. */
+function isLauncherShim(p: string): boolean {
+  const lower = p.toLowerCase();
+  return lower.includes("\\windowsapps\\") || lower.includes("\\pymanager\\");
 }
 
 async function checkDocker(): Promise<boolean> {

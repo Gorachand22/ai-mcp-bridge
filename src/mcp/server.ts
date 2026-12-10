@@ -10,7 +10,7 @@ import { SERVER_VERSION } from "../version.js";
 import { HttpBodyError, readJsonBody, sendJson, setCorsHeaders } from "../core/http.js";
 import type { Logger } from "../logger.js";
 import { PermissionManager } from "../security/permissionManager.js";
-import { DISCOVERY_TOOL_NAMES } from "../security/toolPermissions.js";
+import { DISCOVERY_TOOL_NAMES, toolAnnotations } from "../security/toolPermissions.js";
 import { detectProject } from "../execution/testRunner.js";
 import {
   extractClientInfoName,
@@ -88,7 +88,14 @@ export function createBridgeMcpServer(
         ? (args: unknown, extra: unknown) =>
             runWithToolArgs(args, () => (cb as (a: unknown, e: unknown) => unknown)(args, extra))
         : cb;
-    const handle = origRegisterTool(name, config, wrappedCb);
+    // Every built-in tool advertises MCP annotations (read-only / destructive / open-world)
+    // from its declared effect, so clients can decide when to ask the user.
+    const annotations = toolAnnotations(name);
+    const cfg = config as { annotations?: Record<string, unknown>; title?: string };
+    const finalConfig = annotations
+      ? { ...cfg, title: cfg.title ?? annotations.title, annotations: { ...annotations, ...cfg.annotations } }
+      : config;
+    const handle = origRegisterTool(name, finalConfig, wrappedCb);
     registeredTools.set(name, handle);
     return handle;
   };

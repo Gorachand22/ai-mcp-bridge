@@ -1,7 +1,7 @@
 import { isSensitivePath } from "./sensitivePathDetector.js";
 import type { DirectoryDeletePreview } from "../workspace/directories.js";
 import type { Logger } from "../logger.js";
-import type { ToolPermissionStore } from "./toolPermissions.js";
+import { READ_ONLY_TOOL_NAMES, type ToolPermissionStore } from "./toolPermissions.js";
 
 export type PermissionDecision = "allow" | "deny";
 export type ReadPermissionDecision = "allow-once" | "deny";
@@ -30,44 +30,8 @@ export interface ApprovalRequest {
 export type ApprovalAnswer = "allow" | "allow-session" | "deny";
 export type Approver = (request: ApprovalRequest) => Promise<ApprovalAnswer>;
 
-const READ_ONLY_SAFE_TOOLS = new Set([
-  "list_dir",
-  "read_file",
-  "read_image",
-  "read_audio",
-  "read_video",
-  "read_files",
-  "glob_files",
-  "search_file",
-  "file_outline",
-  "read_symbol",
-  "get_diagnostics",
-  "get_environment",
-  "git_status",
-  "git_branch",
-  "git_diff",
-  "git_log",
-  "git_show",
-  "git_staged_diff",
-  "lsp_document_symbols",
-  "lsp_go_to_definition",
-  "lsp_find_references",
-  "lsp_hover",
-  "find_symbol",
-  "find_referencing_symbols",
-  "load_skill",
-  "get_skill",
-  "get_project_context",
-  "get_workspace_info",
-  "get_active_editor",
-  "list_processes",
-  "list_local_servers",
-  "read_process_output",
-  "wait_for_process",
-  "read_terminal",
-  "discover_local_mcps",
-  "list_local_mcp_tools",
-]);
+/** Derived from each tool's declared effect, so new read tools are covered automatically. */
+const READ_ONLY_SAFE_TOOLS = READ_ONLY_TOOL_NAMES;
 
 export class PermissionManager {
   private readonly sessionAllowed = new Set<string>();

@@ -1,5 +1,7 @@
 /** Write-side workspace tools: edits, patches, undo, create/move/delete. */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
 import { z } from "zod";
 import { BridgeError } from "../core/errors.js";
 import { contentSha256, fileStatFingerprint } from "../filesystem/contentHash.js";
@@ -18,7 +20,9 @@ import {
 } from "../workspace/editing.js";
 import { normalizeRelativePath } from "../security/sensitivePathDetector.js";
 import { okText } from "./response.js";
-import { runTool, type ToolHandlersContext } from "./toolRuntime.js";
+import { isLikelyBinaryBuffer } from "../filesystem/binary.js";
+import type { EditSnapshot } from "../workspace/editing.js";
+import { okJson, runTool, type ToolHandlersContext } from "./toolRuntime.js";
 
 export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): void {
   const security = () => ctx.services.security;
@@ -380,69 +384,96 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
     "undo_edit",
     {
       description:
-        "Revert the most recent file edit made by ai-mcp-bridge (optionally scoped to a specific file path, or pass includeGroup: true to undo an entire multi-file rename_symbol batch at once).",
+        "Undo file changes made through this bridge. By default reverts the whole latest operation (one tool call: every file a rename_symbol / apply_patch / move / delete touched). " +
+        "Pass path to undo the latest operation touching that file, operationId to target a specific one, steps to undo several operations, or list: true to see the undo history without changing anything.",
       inputSchema: {
-        path: z.string().optional().describe("Optional workspace-relative file path to undo"),
+        path: z.string().optional().describe("Undo the latest operation that touched this workspace-relative path"),
+        operationId: z.string().optional().describe("Undo a specific operation id from list: true"),
+        steps: z.number().int().min(1).max(20).optional().describe("Undo this many latest operations (default 1)"),
         includeGroup: z
           .boolean()
           .optional()
-          .describe("When true, revert all sibling files from the same multi-file batch (e.g. rename_symbol)"),
+          .describe("Default true: revert every file of the operation. false = only the given path"),
+        list: z.boolean().optional().describe("Only list recent undoable operations"),
       },
     },
-    async ({ path: filePath, includeGroup }) => {
-      return runTool(ctx, "undo_edit", filePath ?? "(latest)", async () => {
+    async ({ path: filePath, operationId, steps, includeGroup, list }) => {
+      return runTool(ctx, "undo_edit", filePath ?? operationId ?? "(latest)", async () => {
+        if (list) {
+          const ops = editHistory.listOperations(20);
+          return okJson({ operations: ops, hint: ops.length ? "undo_edit({operationId}) or undo_edit({}) for the newest." : "Nothing to undo." });
+        }
         const target = filePath ? (await security().resolvePath(filePath)).displayPath : undefined;
-        const first = editHistory.popLatest(target);
-        if (!first) {
-          return okText(target ? `No edit history found for ${target}.` : "No edit history available to undo.");
-        }
-        const batch = includeGroup && first.groupId
-          ? [first, ...editHistory.popGroup(first.groupId)]
-          : [first];
+        const rounds = target || operationId ? 1 : steps ?? 1;
+        const reverted: string[] = [];
 
-        const revertedMsgs: string[] = [];
-        for (const snap of batch) {
-          const resolved = await security().resolvePath(snap.path);
-          if (snap.existed && snap.previousContent !== null) {
-            const current = (await resolved.fs.readFileIfExists(resolved.relativePath)) ?? "";
-            const decision = await ctx.permissions.requestWritePermission(
-              resolved.displayPath,
-              current,
-              snap.previousContent,
-              "undo_edit"
-            );
-            if (decision === "deny") {
-              editHistory.record(snap);
-              throw new BridgeError("USER_PERMISSION_DENIED", "Undo denied by policy.");
+        for (let round = 0; round < rounds; round++) {
+          const batch = editHistory.popOperation({
+            targetPath: target,
+            operationId,
+            wholeOperation: target ? includeGroup !== false : true,
+          });
+          if (batch.length === 0) {
+            if (round === 0) {
+              return okText(target ? `No undo history for ${target}.` : "No edit history available to undo.");
             }
-            await resolved.fs.writeFileAtomic(resolved.relativePath, snap.previousContent, {});
-            revertedMsgs.push(`Reverted ${resolved.displayPath} (from ${snap.tool})`);
-          } else if (await resolved.fs.fileExists(resolved.relativePath)) {
-            const decision = await ctx.permissions.requestDeletePermission(resolved.displayPath);
-            if (decision === "deny") {
-              editHistory.record(snap);
-              throw new BridgeError("USER_PERMISSION_DENIED", "Undo delete denied by policy.");
+            break;
+          }
+          // batch is newest-first, so changes unwind in reverse order of application.
+          for (let i = 0; i < batch.length; i++) {
+            try {
+              reverted.push(await revertSnapshot(batch[i]!));
+            } catch (err) {
+              editHistory.restore(batch.slice(i));
+              throw err;
             }
-            await resolved.fs.deleteFile(resolved.relativePath);
-            revertedMsgs.push(`Removed newly created ${resolved.displayPath} (from ${snap.tool})`);
           }
         }
-
-        if (!revertedMsgs.length) {
-          return okText(`Nothing to revert for ${first.path}.`);
-        }
-        if (!includeGroup && first.groupId) {
-          const peers = editHistory.peekGroupPeers(first.groupId);
-          if (peers.length > 0) {
-            revertedMsgs.push(
-              `Note: ${peers.length} sibling file(s) from the same ${first.tool} batch remain (${peers.join(", ")}). Call undo_edit with includeGroup: true or path per file.`
-            );
-          }
-        }
-        return okText(revertedMsgs.join("\n"));
+        return okText(reverted.filter(Boolean).join("\n") || "Nothing needed reverting (files already match).");
       });
     }
   );
+
+  async function revertSnapshot(snap: EditSnapshot): Promise<string> {
+    if (snap.movedTo) {
+      const moved = await security().resolvePath(snap.movedTo);
+      const original = await security().resolvePath(snap.path);
+      if (!(await moved.fs.fileExists(moved.relativePath)) && !(await directoryExists(moved.fs, moved.relativePath))) {
+        return `Skipped move undo: ${moved.displayPath} no longer exists`;
+      }
+      const decision = await ctx.permissions.requestMovePermission(moved.displayPath, original.displayPath);
+      if (decision === "deny") throw new BridgeError("USER_PERMISSION_DENIED", "Undo denied by policy.");
+      await moved.fs.movePath(moved.relativePath, original.relativePath);
+      return `Moved back ${moved.displayPath} -> ${original.displayPath} (from ${snap.tool})`;
+    }
+    const resolved = await security().resolvePath(snap.path);
+    if (snap.existed && snap.previousContent !== null) {
+      const current = await resolved.fs.readFileIfExists(resolved.relativePath);
+      if (current === snap.previousContent) return "";
+      const decision = await ctx.permissions.requestWritePermission(
+        resolved.displayPath,
+        current ?? "",
+        snap.previousContent,
+        "undo_edit"
+      );
+      if (decision === "deny") throw new BridgeError("USER_PERMISSION_DENIED", "Undo denied by policy.");
+      if (current === undefined) {
+        const parentDir = parentDirectoryOf(resolved.relativePath);
+        const parents = parentDir && parentDir !== "." ? await missingDirectoryChain(resolved.fs, parentDir) : [];
+        await resolved.fs.createFileWithParentsAtomic(resolved.relativePath, snap.previousContent, parents);
+        return `Restored deleted ${resolved.displayPath} (from ${snap.tool})`;
+      }
+      await resolved.fs.writeFileAtomic(resolved.relativePath, snap.previousContent, {});
+      return `Reverted ${resolved.displayPath} (from ${snap.tool})`;
+    }
+    if (await resolved.fs.fileExists(resolved.relativePath)) {
+      const decision = await ctx.permissions.requestDeletePermission(resolved.displayPath);
+      if (decision === "deny") throw new BridgeError("USER_PERMISSION_DENIED", "Undo delete denied by policy.");
+      await resolved.fs.deleteFile(resolved.relativePath);
+      return `Removed newly created ${resolved.displayPath} (from ${snap.tool})`;
+    }
+    return "";
+  }
 
   server.registerTool(
     "create_file",
@@ -507,6 +538,14 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
           throw new BridgeError("USER_PERMISSION_DENIED", "Move denied by policy.");
         }
         await src.fs.movePath(src.relativePath, dst.relativePath);
+        editHistory.record({
+          path: src.displayPath,
+          movedTo: dst.displayPath,
+          previousContent: null,
+          existed: true,
+          tool: "move_path",
+          timestamp: Date.now(),
+        });
         ctx.services.context.recordAutomaticFact(`Moved ${src.displayPath} -> ${dst.displayPath}`);
         return okText(`Moved ${src.displayPath} -> ${dst.displayPath}`);
       });
@@ -542,9 +581,26 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
             "File changed while awaiting approval. Deletion was not applied."
           );
         }
+        // Keep text files (up to 2 MB) in the undo journal; binaries are not undoable.
+        let undoable: string | undefined;
+        if (statAfter.size <= 2 * 1024 * 1024) {
+          const raw = await fs.readFile(path.join(resolved.fs.root, resolved.relativePath)).catch(() => undefined);
+          if (raw && !isLikelyBinaryBuffer(raw)) undoable = raw.toString("utf8");
+        }
         await resolved.fs.deleteFile(resolved.relativePath);
+        if (undoable !== undefined) {
+          editHistory.record({
+            path: resolved.displayPath,
+            previousContent: undoable,
+            existed: true,
+            tool: "delete_file",
+            timestamp: Date.now(),
+          });
+        }
         ctx.services.context.recordAutomaticFact(`${resolved.displayPath} deleted`);
-        return okText(`Successfully deleted ${resolved.displayPath}`);
+        return okText(
+          `Successfully deleted ${resolved.displayPath}${undoable === undefined ? " (binary/large file: not undoable)" : " (undo_edit can restore it)"}`
+        );
       });
     }
   );

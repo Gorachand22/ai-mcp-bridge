@@ -504,7 +504,6 @@ export async function renameWorkspaceSymbol(
   }
 
   // Phase 2: Commit atomically
-  const groupId = planned.length > 1 ? randomUUID() : undefined;
   for (const item of planned) {
     await item.resolved.fs.writeFileAtomic(item.resolved.relativePath, item.newContent, {
       expectedContentHash: item.hashBefore,
@@ -515,7 +514,6 @@ export async function renameWorkspaceSymbol(
       existed: true,
       tool: "rename_symbol",
       timestamp: Date.now(),
-      groupId,
     });
   }
 

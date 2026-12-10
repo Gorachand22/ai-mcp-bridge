@@ -100,7 +100,7 @@ export class AppServices {
       this.log,
       () => this.workspace?.roots.map((r) => r.path) ?? []
     );
-    this.editHistory = new EditHistoryStore(80);
+    this.editHistory = new EditHistoryStore(50);
     this.ideHooks = options.ideHooks;
   }
 
@@ -118,6 +118,7 @@ export class AppServices {
     this.processes?.disposeAll();
     this.processes = new ProcessManager(this.executionLimits);
     this.git = gitProviderForRoot(this.workspace.primary.root);
+    this.hub.setWorkspaceRoot(this.workspace.primary.root);
     await this.skills.reload();
   }
 

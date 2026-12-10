@@ -194,10 +194,10 @@ test("Full agentic MCP suite: 48 tools, token safety, multi-edit, outline, curso
       body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
     });
 
-    // 4. List tools -> verify all 59 baseline tools (including semantic, skills, audio/video media)
+    // 4. List tools -> verify all 61 baseline tools (including semantic, skills, audio/video media)
     const listed = await mcpRpc(baseUrl, "tools/list", {}, { token, sessionId: init.sessionId, id: 2 });
     const toolNames: string[] = listed.body.result.tools.map((t: any) => t.name);
-    assert.equal(toolNames.length, 59);
+    assert.equal(toolNames.length, 61);
     assert.ok(toolNames.includes("read_image"));
     assert.ok(toolNames.includes("read_audio"));
     assert.ok(toolNames.includes("read_video"));
@@ -621,11 +621,11 @@ test("Dynamic McpHub + tool_discovery + live per-tool toggles + self-loop guard"
     });
 
     const initialList = await mcpRpc(baseUrl, "tools/list", {}, { sessionId: init.sessionId, id: 2 });
-    assert.equal(initialList.body.result.tools.length, 59);
+    assert.equal(initialList.body.result.tools.length, 61);
 
     services.toolPermissions.setLevel("delete_file", "blocked");
     const afterBlock = await mcpRpc(baseUrl, "tools/list", {}, { sessionId: init.sessionId, id: 3 });
-    assert.equal(afterBlock.body.result.tools.length, 58);
+    assert.equal(afterBlock.body.result.tools.length, 60);
     assert.ok(!afterBlock.body.result.tools.some((t: any) => t.name === "delete_file"));
 
     const dummyPath = path.resolve("D:/Original Extension/ai_mcp_bridge/test/fixtures/dummyMcp.mjs");
@@ -644,10 +644,10 @@ test("Dynamic McpHub + tool_discovery + live per-tool toggles + self-loop guard"
     assert.equal(snap.servers.length, 1);
     assert.equal(snap.servers[0]!.name, "dummy-downstream");
     assert.equal(snap.servers[0]!.status, "connected");
-    assert.equal(snap.servers[0]!.tools.length, 2);
+    assert.equal(snap.servers[0]!.tools.length, 3);
 
     const withHub = await mcpRpc(baseUrl, "tools/list", {}, { sessionId: init.sessionId, id: 4 });
-    assert.equal(withHub.body.result.tools.length, 61);
+    assert.equal(withHub.body.result.tools.length, 63);
 
     const discRes = await mcpRpc(
       baseUrl,
@@ -657,7 +657,7 @@ test("Dynamic McpHub + tool_discovery + live per-tool toggles + self-loop guard"
     );
     const discJson = JSON.parse(discRes.body.result.content[0].text);
     assert.equal(discJson.servers[0].name, "dummy-downstream");
-    assert.equal(discJson.servers[0].enabledTools, 2);
+    assert.equal(discJson.servers[0].enabledTools, 3);
 
     const listDown = await mcpRpc(
       baseUrl,
@@ -677,7 +677,7 @@ test("Dynamic McpHub + tool_discovery + live per-tool toggles + self-loop guard"
       { sessionId: init.sessionId, id: 60 }
     );
     const namesOnlyJson = JSON.parse(namesOnlyRes.body.result.content[0].text);
-    assert.equal(namesOnlyJson.tools.length, 2);
+    assert.equal(namesOnlyJson.tools.length, 3);
     assert.equal(namesOnlyJson.tools[0].description, undefined);
 
     const callDown = await mcpRpc(

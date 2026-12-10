@@ -10,6 +10,7 @@ import { registerDiscoveryTools } from "./discoveryTools.js";
 import { registerSemanticTools } from "./semanticTools.js";
 import { registerSkillsTools } from "./skillsTools.js";
 import { registerMediaTools } from "./mediaTools.js";
+import { registerAgentTools } from "./agentTools.js";
 
 export { okJson, runTool, runWithToolArgs, validateAuthorizedRead, type ToolHandlersContext } from "./toolRuntime.js";
 
@@ -25,4 +26,5 @@ export function registerMcpTools(server: McpServer, ctx: ToolHandlersContext): v
   registerSemanticTools(server, ctx, ctx.services.editHistory);
   registerSkillsTools(server, ctx);
   registerMediaTools(server, ctx);
+  registerAgentTools(server, ctx);
 }

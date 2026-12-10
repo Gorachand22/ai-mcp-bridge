@@ -1,6 +1,6 @@
 # AI MCP Bridge
 
-Turn a web AI chat (ChatGPT, Claude.ai, Gemini, or any MCP client) into a coding agent that works in a real folder on your computer, much like Claude Code or Codex. The bridge is an MCP server with 62 built-in tools: workspace, surgical editing, shell and processes, git, TypeScript LSP, semantic symbols, media, persistent project memory, and a Local MCP Hub. It runs as a VS Code / Antigravity extension or as a standalone CLI.
+Turn a web AI chat (ChatGPT, Claude.ai, Gemini, or any MCP client) into a coding agent that works in a real folder on your computer, much like Claude Code or Codex. The bridge is an MCP server with 64 built-in tools: workspace, surgical editing, shell and processes, git, TypeScript LSP, semantic symbols, media, persistent project memory, and a Local MCP Hub. It runs as a VS Code / Antigravity extension or as a standalone CLI.
 
 ## How it fits together
 
@@ -10,22 +10,47 @@ ChatGPT / Claude.ai ──https──▶ your domain (frps on a VPS) ──tunne
 
 The server only ever binds to `127.0.0.1`. Remote access goes through a tunnel or reverse proxy you control (FRP, Cloudflare Tunnel, Tailscale, ngrok).
 
-## Tools (62, plus 2 resources)
+## Tools (64, plus 2 resources)
 
 | Group | Tools |
 | --- | --- |
-| Explore & read | `list_dir`, `read_file`, `read_files`, `glob_files`, `search_file`, `file_outline`, `read_symbol`, `read_image`, `read_audio`, `read_video` |
+| Explore & read | `list_dir`, `read_file`, `read_files`, `glob_files`, `search_file`, `file_outline`, `read_symbol` |
+| Media | `read_image` (one or up to 8 images per call), `read_audio`, `read_video`. Any file size: with ffmpeg installed the bridge downscales images, encodes long audio as compact speech windows and turns video into a contact-sheet overview, keyframes or a clip that fits the size you ask for. |
 | Edit & filesystem | `edit_file`, `edit_lines`, `write_file`, `apply_patch`, `undo_edit`, `create_file`, `move_path`, `delete_file`, `create_directory`, `delete_directory` |
 | Semantic code | `find_symbol`, `find_referencing_symbols`, `replace_symbol_body`, `insert_after_symbol`, `insert_before_symbol`, `rename_symbol` |
-| Execution | `run_command`, `start_process`, `read_process_output`, `wait_for_process`, `send_process_input`, `stop_process`, `list_processes`, `read_terminal`, `run_tests` |
+| Execution | `run_command`, `start_process`, `wait_for`, `read_process_output`, `wait_for_process`, `send_process_input`, `stop_process`, `list_processes`, `read_terminal`, `run_tests` |
 | Diagnostics & LSP | `get_diagnostics`, `lsp_document_symbols`, `lsp_go_to_definition`, `lsp_find_references`, `lsp_hover` |
 | Git | `git_status`, `git_branch`, `git_diff`, `git_log`, `git_show`, `git_staged_diff`, `git_stage`, `git_commit` |
 | Memory & context | `get_project_context`, `update_project_context`, `add_project_decision`, `manage_tasks`, `get_workspace_info`, `get_active_editor` |
-| Environment | `list_local_servers`, `http_request` (localhost only), `get_environment` |
+| Environment | `bridge_health` (self-test), `list_local_servers`, `http_request` (localhost only), `get_environment` |
 | Skills | `load_skill`, `get_skill` |
 | Local MCP Hub | `discover_local_mcps`, `list_local_mcp_tools`, `call_local_mcp_tool` (shown only when the Hub has servers) |
 
 Resources: `bridge://workspace/overview`, `bridge://workspace/context`.
+
+Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`, `openWorldHint`), so clients like ChatGPT can skip confirmations for reads and ask for deletes or shell commands. `undo_edit` reverts whole operations, multi-file patches, deletes and moves included.
+
+### Keeping a web AI working (no auto-resume)
+
+Web chat apps never wake up after their reply ends. The bridge works around that from both sides: `wait_for` blocks on the server (no tokens spent) until a process exits or prints a pattern, a port opens, a localhost URL answers or a file appears, for up to 120 s per call, and then tells the model to call it again. The server instructions tell the model to stay in its turn and loop `wait_for` until the job is done.
+
+### Local MCP Hub and Serena
+
+Downstream MCP servers you add in the **MCP Hub** tab are not dumped into the tool list. The model sees only the three discovery tools and pulls names and schemas on demand. Any string in a Hub entry can use `${workspaceFolder}`; it is replaced with the open workspace, and the server restarts when the workspace changes. `startupTimeoutSeconds` (default 30, max 600) gives slow servers time to start.
+
+[Serena](https://github.com/oraios/serena) (GPL-3.0, runs as a separate process, not bundled) adds language-server code intelligence for 30+ languages. With [uv](https://docs.astral.sh/uv/) installed, add:
+
+```json
+"serena": {
+  "command": "uvx",
+  "args": ["--python", "3.12", "--from", "git+https://github.com/oraios/serena", "serena", "start-mcp-server",
+           "--context", "ide", "--project", "${workspaceFolder}", "--agent-interface", "tools",
+           "--enable-web-dashboard", "false", "--open-web-dashboard", "false"],
+  "startupTimeoutSeconds": 300
+}
+```
+
+Use `"uv", ["run", "--python", "3.12", "--directory", "<path to a serena clone>", "serena", "start-mcp-server", ...]` to run a local clone instead. The `ide` context hides Serena's file and shell tools, which the bridge already provides, and `--agent-interface tools` exposes one tool per operation (22 tools) instead of a Python REPL. The first start downloads dependencies and can take a few minutes.
 
 ## Security model
 

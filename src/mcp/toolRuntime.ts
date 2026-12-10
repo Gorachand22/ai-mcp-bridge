@@ -3,6 +3,7 @@
  * per-call argument capture for audit summaries, and the authorized-read helper.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
+import { runInToolCall } from "../core/toolCallContext.js";
 import { BridgeError, toolErrorFromBridge, toolErrorMessage } from "../core/errors.js";
 import type { AppServices } from "../core/appServices.js";
 import { PermissionManager } from "../security/permissionManager.js";
@@ -45,7 +46,7 @@ export async function runTool(
         `${operation} is blocked by permission policy.`
       );
     }
-    const result = await fn();
+    const result = await runInToolCall(operation, client, fn);
     const responseSummary = summarizeToolResult(result);
     const hasCommandFail = operation === "run_command" && responseSummary.includes('"success":false');
     await ctx.services.audit.record({

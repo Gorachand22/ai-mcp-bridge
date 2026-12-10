@@ -81,29 +81,6 @@ export function registerWorkspaceReadTools(server: McpServer, ctx: ToolHandlersC
   );
 
   server.registerTool(
-    "read_image",
-    {
-      description:
-        "Read an image file (.png, .jpg, .jpeg, .webp, .gif) as an MCP image content block for visual analysis.",
-      inputSchema: {
-        path: z.string().describe("Workspace-relative image file path"),
-      },
-    },
-    async ({ path: filePath }) => {
-      return runTool(ctx, "read_image", filePath, async () => {
-        const resolved = await validateAuthorizedRead(ctx, filePath);
-        const img = await security().readImageBase64(resolved.displayPath);
-        return {
-          content: [
-            { type: "image", data: img.base64, mimeType: img.mimeType },
-            { type: "text", text: `Image: ${img.displayPath} (${img.mimeType}, ${img.size} bytes)` },
-          ],
-        };
-      });
-    }
-  );
-
-  server.registerTool(
     "read_files",
     {
       description:
