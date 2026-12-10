@@ -30,7 +30,26 @@ const BLOCK_PATTERNS: { pattern: RegExp; reason: string }[] = [
     pattern: /\b(ai[-_]?mcp[-_]?bridge|aimcp)\b.*\b(auth|token|secret)/i,
     reason: "Attempting to extract bridge authentication credentials is blocked.",
   },
+  {
+    pattern: /auth-token\b|oauth-store\.json|mcp-hub-config\.json/i,
+    reason: "Bridge credential/config files cannot be accessed from the shell.",
+  },
+  {
+    pattern: /process\.env\b|os\.environ\b|\[(System\.)?Environment\]::GetEnvironmentVariables?|getenv\s*\(/i,
+    reason: "Reading environment variables from scripts is not allowed.",
+  },
+  {
+    pattern: /\bInvoke-Expression\b|\biex\s*\(|\bFromBase64String\b|\s-e(nc|ncodedcommand)?\s+[A-Za-z0-9+/=]{40,}/i,
+    reason: "Obfuscated or encoded shell payloads are blocked.",
+  },
 ];
+
+/*
+ * NOTE: these patterns are a tripwire against obvious mistakes and prompt-injection payloads,
+ * not a security boundary: a determined agent can always phrase a command differently. The
+ * real boundary is the permission mode ("ask" prompts the human for every non-safe command)
+ * plus the auth token. Keep this list short and high-signal to avoid false positives.
+ */
 
 const SAFE_PATTERNS: RegExp[] = [
   /^\s*git\s+status\b/i,

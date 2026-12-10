@@ -5,7 +5,30 @@ import type { ToolPermissionStore } from "./toolPermissions.js";
 
 export type PermissionDecision = "allow" | "deny";
 export type ReadPermissionDecision = "allow-once" | "deny";
-export type PermissionMode = "turbo" | "read-only" | "strict";
+/**
+ * turbo     – everything not blocked runs without prompts (fully autonomous agent).
+ * ask       – routine work runs; risky actions (shell commands, deletes, moves, sensitive files,
+ *             tools marked "needs approval") wait for the human to click Allow in the IDE.
+ * strict    – only tools explicitly marked "always allow" run; risky actions are refused.
+ * read-only – only read/inspect tools run.
+ */
+export type PermissionMode = "turbo" | "ask" | "strict" | "read-only";
+export const PERMISSION_MODES: readonly PermissionMode[] = ["turbo", "ask", "strict", "read-only"];
+
+export function isPermissionMode(value: unknown): value is PermissionMode {
+  return typeof value === "string" && (PERMISSION_MODES as readonly string[]).includes(value);
+}
+
+export interface ApprovalRequest {
+  client: string;
+  toolName: string;
+  target: string;
+  reason: string;
+}
+
+/** "allow-session" = allow and stop asking for this tool/command family until restart. */
+export type ApprovalAnswer = "allow" | "allow-session" | "deny";
+export type Approver = (request: ApprovalRequest) => Promise<ApprovalAnswer>;
 
 const READ_ONLY_SAFE_TOOLS = new Set([
   "list_dir",
@@ -47,11 +70,14 @@ const READ_ONLY_SAFE_TOOLS = new Set([
 ]);
 
 export class PermissionManager {
+  private readonly sessionAllowed = new Set<string>();
+
   constructor(
     private readonly log: Logger,
     private readonly getClientLabel: () => string,
     private readonly toolPermissions: ToolPermissionStore,
-    private readonly modeOrGetter: PermissionMode | (() => PermissionMode) = "turbo"
+    private readonly modeOrGetter: PermissionMode | (() => PermissionMode) = "turbo",
+    private readonly getApprover: () => Approver | undefined = () => undefined
   ) {}
 
   private get mode(): PermissionMode {
@@ -62,55 +88,90 @@ export class PermissionManager {
     if (this.toolPermissions.isBlocked(toolName)) {
       return true;
     }
-    if (this.mode === "read-only" && !READ_ONLY_SAFE_TOOLS.has(toolName)) {
-      return true;
-    }
-    return false;
+    return this.mode === "read-only" && !READ_ONLY_SAFE_TOOLS.has(toolName);
   }
 
   isTurboMode(): boolean {
     return this.mode === "turbo";
   }
 
-  private evaluatePolicy(
+  private async evaluatePolicy(
     toolName: string,
     target: string,
-    options?: { sensitive?: boolean; destructive?: boolean }
-  ): "allow" | "deny" {
+    options?: { sensitive?: boolean; destructive?: boolean; sessionKey?: string }
+  ): Promise<"allow" | "deny"> {
     const client = this.getClientLabel();
     const policy = this.toolPermissions.getLevel(toolName);
+    const risky = Boolean(options?.sensitive || options?.destructive);
+    const audit = (decision: string, why: string) =>
+      this.log.info(`Permission ${decision} (${why}): client=${client} op=${toolName} target=${target}`);
 
     if (policy === "blocked") {
-      this.log.info(`Permission denied (blocked): client=${client} op=${toolName} target=${target}`);
+      audit("denied", "blocked");
       return "deny";
     }
-    if (this.mode === "read-only" && !READ_ONLY_SAFE_TOOLS.has(toolName)) {
-      this.log.info(`Permission denied (read-only): client=${client} op=${toolName} target=${target}`);
-      return "deny";
-    }
-    if (this.mode === "strict") {
-      if (options?.sensitive || options?.destructive) {
-        this.log.info(`Permission denied (strict): client=${client} op=${toolName} target=${target}`);
-        return "deny";
+
+    switch (this.mode) {
+      case "read-only":
+        if (!READ_ONLY_SAFE_TOOLS.has(toolName)) {
+          audit("denied", "read-only");
+          return "deny";
+        }
+        audit("granted", "read-only");
+        return "allow";
+
+      case "strict":
+        if (risky || policy !== "always_allow") {
+          audit("denied", "strict");
+          return "deny";
+        }
+        audit("granted", "strict");
+        return "allow";
+
+      case "turbo":
+        audit("granted", "turbo");
+        return "allow";
+
+      case "ask": {
+        // "always_allow" is just the default "enabled" level in the UI, so it does not skip prompts.
+        const needsHuman = policy === "needs_approval" || risky;
+        if (!needsHuman) {
+          audit("granted", "ask:routine");
+          return "allow";
+        }
+        const key = options?.sessionKey ?? toolName;
+        if (this.sessionAllowed.has(key)) {
+          audit("granted", "ask:session");
+          return "allow";
+        }
+        const approver = this.getApprover();
+        if (!approver) {
+          audit("denied", "ask:no-approver");
+          return "deny";
+        }
+        const reason = options?.sensitive
+          ? "Touches a sensitive file"
+          : options?.destructive
+            ? "Destructive or system-level action"
+            : "Tool is set to require approval";
+        let answer: ApprovalAnswer = "deny";
+        try {
+          answer = await approver({ client, toolName, target, reason });
+        } catch (err: unknown) {
+          this.log.warn(`Approval prompt failed: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        if (answer === "allow-session") this.sessionAllowed.add(key);
+        audit(answer === "deny" ? "denied" : "granted", `ask:user-${answer}`);
+        return answer === "deny" ? "deny" : "allow";
       }
-      if (policy !== "always_allow") {
-        this.log.info(`Permission denied (needs_approval in strict): client=${client} op=${toolName} target=${target}`);
-        return "deny";
-      }
     }
-    if (policy === "always_allow" || this.mode === "turbo") {
-      this.log.info(`Permission granted: client=${client} op=${toolName} target=${target}`);
-      return "allow";
-    }
-    this.log.info(`Permission denied (headless policy): client=${client} op=${toolName} target=${target}`);
-    return "deny";
   }
 
   async requestReadPermission(
     relativePath: string,
     owningTool: string = "read_file"
   ): Promise<ReadPermissionDecision> {
-    const decision = this.evaluatePolicy(owningTool, relativePath, {
+    const decision = await this.evaluatePolicy(owningTool, relativePath, {
       sensitive: isSensitivePath(relativePath),
     });
     return decision === "allow" ? "allow-once" : "deny";
@@ -144,7 +205,7 @@ export class PermissionManager {
   }
 
   async requestSensitiveSearchPermission(relativePath: string): Promise<ReadPermissionDecision> {
-    const decision = this.evaluatePolicy("search_file", relativePath, { sensitive: true });
+    const decision = await this.evaluatePolicy("search_file", relativePath, { sensitive: true });
     return decision === "allow" ? "allow-once" : "deny";
   }
 
@@ -153,7 +214,11 @@ export class PermissionManager {
     toolName: string,
     _reason?: string
   ): Promise<PermissionDecision> {
-    return this.evaluatePolicy(toolName, command.slice(0, 120), { destructive: true });
+    const family = command.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+    return this.evaluatePolicy(toolName, command.slice(0, 300), {
+      destructive: true,
+      sessionKey: toolName === "call_local_mcp_tool" ? `${toolName}:${command}` : `${toolName}:${family}`,
+    });
   }
 
   async requestHttpPermission(url: string, _method: string): Promise<PermissionDecision> {

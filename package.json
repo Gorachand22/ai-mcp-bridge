@@ -12,7 +12,7 @@
     "typecheck": "tsc --noEmit",
     "start": "node ./dist/index.js",
     "dev": "tsx ./src/index.ts",
-    "test": "tsx --test ./test/bridge.test.ts",
+    "test": "tsx --test ./test/*.test.ts",
     "ext:build": "node ./scripts/build-extension.mjs",
     "ext:package": "node ./scripts/build-extension.mjs && cd extension && npx @vscode/vsce package --no-dependencies"
   },

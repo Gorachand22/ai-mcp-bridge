@@ -3,7 +3,7 @@ import * as path from "node:path";
 import { AppServices } from "./core/appServices.js";
 import { Logger } from "./logger.js";
 import { startMcpHttpServer, startMcpStdioServer } from "./mcp/server.js";
-import type { PermissionMode } from "./security/permissionManager.js";
+import { isPermissionMode, type PermissionMode } from "./security/permissionManager.js";
 
 interface CliOptions {
   transport: "http" | "stdio";
@@ -98,10 +98,9 @@ function parseArgs(argv: string[]): CliOptions {
 }
 
 function parsePermissionMode(raw: string | undefined): PermissionMode {
-  if (raw === "read-only" || raw === "strict" || raw === "turbo") {
-    return raw;
-  }
-  return "turbo";
+  if (raw === undefined || raw === "") return "turbo";
+  if (isPermissionMode(raw)) return raw;
+  throw new Error(`Invalid permission mode: ${raw} (expected turbo | ask | strict | read-only)`);
 }
 
 function printHelp(): void {
@@ -117,7 +116,8 @@ Options:
   --host <host>          HTTP bind host (default: 127.0.0.1)
   --workspace, -w <dir>  Workspace root path (repeatable; defaults to CWD)
   --data-dir <dir>       Storage dir for token, audit logs, and context
-  --mode <mode>          Permission mode: turbo | read-only | strict (default: turbo)
+  --mode <mode>          Permission mode: turbo | ask | strict | read-only (default: turbo;
+                         'ask' needs an IDE to answer prompts, so headless it denies risky ops)
   --token <token>        Explicit Bearer auth token for HTTP mode
   --no-auth              Disable auth in HTTP mode (trusted localhost only)
   --help, -h             Show this help message

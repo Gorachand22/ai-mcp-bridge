@@ -10,8 +10,16 @@ import {
   MCP_TOOL_DEFINITIONS,
   type ToolPermissionLevel,
 } from "../security/toolPermissions.js";
-import type { PermissionMode } from "../security/permissionManager.js";
+import {
+  isPermissionMode,
+  type ApprovalAnswer,
+  type ApprovalRequest,
+  type PermissionMode,
+} from "../security/permissionManager.js";
 import type { ExtensionUiState } from "./webviewHtml.js";
+
+const APPROVAL_TIMEOUT_MS = 120_000;
+const DEFAULT_MODE: PermissionMode = "ask";
 
 export class BridgeExtensionController {
   readonly services: AppServices;
@@ -21,6 +29,7 @@ export class BridgeExtensionController {
   private listeners = new Set<(state: ExtensionUiState) => void>();
   private lastError?: string;
   private auditEmitTimer?: NodeJS.Timeout;
+  private approvalQueue: Promise<unknown> = Promise.resolve();
 
   constructor(private readonly context: vscode.ExtensionContext) {
     const channel = vscode.window.createOutputChannel("AI MCP Bridge");
@@ -37,13 +46,15 @@ export class BridgeExtensionController {
     const cfg = vscode.workspace.getConfiguration("aiMcpBridge");
     this.services = AppServices.create({
       dataDir: context.globalStorageUri.fsPath,
-      permissionMode: cfg.get<PermissionMode>("permissionMode", "turbo"),
+      permissionMode: readMode(cfg.get<string>("permissionMode", DEFAULT_MODE)),
       log: this.log,
       ideHooks: {
         getActiveEditor: () => this.readActiveEditor(),
         getExtraDiagnostics: (fileFilter) => this.readIdeDiagnostics(fileFilter),
       },
     });
+
+    this.services.approver = (req) => this.askUser(req);
 
     this.statusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
     this.statusBar.command = "aiMcpBridge.open";
@@ -61,7 +72,7 @@ export class BridgeExtensionController {
     await this.services.skills.init();
 
     const cfg = vscode.workspace.getConfiguration("aiMcpBridge");
-    if (cfg.get<boolean>("autoStart", true) && this.services.workspace) {
+    if (cfg.get<boolean>("autoStart", true) && this.hasWorkspaceFolder()) {
       await this.startServer();
     } else {
       this.updateStatusBar();
@@ -73,19 +84,32 @@ export class BridgeExtensionController {
     return new vscode.Disposable(() => this.listeners.delete(cb));
   }
 
-  async bindCurrentWorkspaces(): Promise<void> {
-    const ideFolders = vscode.workspace.workspaceFolders?.map((f) => ({
-      name: f.name,
-      path: f.uri.fsPath,
-    }));
-    const targets = ideFolders?.length ? ideFolders : [os.homedir()];
-    await this.services.bindWorkspace(targets);
+  private hasWorkspaceFolder(): boolean {
+    return Boolean(vscode.workspace.workspaceFolders?.length);
+  }
+
+  /**
+   * Binds the open IDE folders. With no folder open nothing is bound: exposing the whole
+   * home directory (SSH keys, browser profiles, ...) to a remote AI is never a safe default.
+   */
+  async bindCurrentWorkspaces(): Promise<boolean> {
+    const ideFolders = (vscode.workspace.workspaceFolders ?? [])
+      .filter((f) => f.uri.scheme === "file")
+      .map((f) => ({ name: f.name, path: f.uri.fsPath }));
+    if (ideFolders.length === 0) {
+      return false;
+    }
+    await this.services.bindWorkspace(ideFolders);
+    return true;
   }
 
   async startServer(): Promise<void> {
     if (this.serverHandle) return;
-    if (!this.services.workspace) {
-      await this.bindCurrentWorkspaces();
+    if (!this.services.workspace && !(await this.bindCurrentWorkspaces())) {
+      this.lastError = "Open a folder first: the bridge only exposes the folders open in this window.";
+      this.updateStatusBar();
+      await this.emitState();
+      return;
     }
     const cfg = vscode.workspace.getConfiguration("aiMcpBridge");
     const port = cfg.get<number>("port", 37190);
@@ -103,6 +127,7 @@ export class BridgeExtensionController {
         host: "127.0.0.1",
         auth: this.services.auth,
         requireAuth,
+        allowQueryToken: cfg.get<boolean>("allowQueryToken", true),
       });
     } catch (err: unknown) {
       this.lastError = err instanceof Error ? err.message : String(err);
@@ -146,6 +171,8 @@ export class BridgeExtensionController {
       port: this.serverHandle?.port ?? cfg.get<number>("port", 37190),
       host: this.serverHandle?.host ?? "127.0.0.1",
       requireAuth: cfg.get<boolean>("requireAuth", true),
+      allowQueryToken: cfg.get<boolean>("allowQueryToken", true),
+      oauthClients: this.services.auth.oauth.listClients(),
       permissionMode: this.services.permissionMode,
       publicBaseUrl: cfg.get<string>("publicBaseUrl", ""),
       token,
@@ -212,8 +239,8 @@ export class BridgeExtensionController {
           break;
         }
         case "setPermissionMode": {
-          const mode = msg.value as PermissionMode;
-          if (mode === "turbo" || mode === "read-only" || mode === "strict") {
+          const mode = msg.value;
+          if (isPermissionMode(mode)) {
             this.services.setPermissionMode(mode);
             await vscode.workspace
               .getConfiguration("aiMcpBridge")
@@ -222,9 +249,33 @@ export class BridgeExtensionController {
           }
           break;
         }
-        case "rotateToken":
-          await this.services.auth.rotateToken();
+        case "rotateToken": {
+          const pick = await vscode.window.showWarningMessage(
+            "Rotate the bridge token?",
+            {
+              modal: true,
+              detail: "Every connected AI client (token links and OAuth connectors) is disconnected and must reconnect.",
+            },
+            "Rotate"
+          );
+          if (pick === "Rotate") {
+            await this.services.auth.rotateToken();
+            void vscode.window.showInformationMessage("AI MCP Bridge token rotated. Reconnect your AI clients.");
+          }
           await this.emitState();
+          break;
+        }
+        case "revokeOAuthClient":
+          if (typeof msg.clientId === "string") {
+            this.services.auth.oauth.revokeClient(msg.clientId);
+            await this.emitState();
+          }
+          break;
+        case "setAllowQueryToken":
+          await vscode.workspace
+            .getConfiguration("aiMcpBridge")
+            .update("allowQueryToken", Boolean(msg.value), vscode.ConfigurationTarget.Global);
+          await this.restartServer();
           break;
         case "setToolEnabled":
           if (typeof msg.toolName === "string") {
@@ -327,6 +378,37 @@ export class BridgeExtensionController {
     await this.services.disposeExecution();
   }
 
+  /** Human-in-the-loop prompt for "ask" mode. Prompts are serialized; no answer in time = deny. */
+  private askUser(req: ApprovalRequest): Promise<ApprovalAnswer> {
+    const run = async (): Promise<ApprovalAnswer> => {
+      const ALLOW = "Allow";
+      const SESSION = "Allow for session";
+      const DENY = "Deny";
+      let timer: NodeJS.Timeout | undefined;
+      const timeout = new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), APPROVAL_TIMEOUT_MS);
+      });
+      const target = req.target.length > 400 ? `${req.target.slice(0, 400)}…` : req.target;
+      const pick = await Promise.race([
+        vscode.window.showWarningMessage(
+          `${req.client} wants to run ${req.toolName}`,
+          { modal: true, detail: `${req.reason}.\n\n${target}\n\nNo answer within 2 minutes = Deny.` },
+          ALLOW,
+          SESSION,
+          DENY
+        ),
+        timeout,
+      ]);
+      if (timer) clearTimeout(timer);
+      if (pick === ALLOW) return "allow";
+      if (pick === SESSION) return "allow-session";
+      return "deny";
+    };
+    const next = this.approvalQueue.then(run, run);
+    this.approvalQueue = next.catch(() => undefined);
+    return next;
+  }
+
   private scheduleAuditEmit(): void {
     if (this.auditEmitTimer) return;
     this.auditEmitTimer = setTimeout(() => {
@@ -407,6 +489,10 @@ export class BridgeExtensionController {
     }
     return out;
   }
+}
+
+function readMode(value: string | undefined): PermissionMode {
+  return isPermissionMode(value) ? value : DEFAULT_MODE;
 }
 
 function toRelative(fsPath: string, roots: string[]): string | undefined {

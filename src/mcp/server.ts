@@ -107,7 +107,8 @@ export function createBridgeMcpServer(
     log,
     () => getMcpClientDisplayLabel(server, sessionClientName ?? getMcpClientInfoName(server)),
     services.toolPermissions,
-    () => services.permissionMode
+    () => services.permissionMode,
+    () => services.approver
   );
 
   const ctx: ToolHandlersContext = {

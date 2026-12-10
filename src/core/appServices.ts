@@ -10,7 +10,7 @@ import { SecurityEngine } from "../security/securityEngine.js";
 import { WorkspaceManager, type WorkspaceRootInput } from "../security/workspaceManager.js";
 import { gitProviderForRoot, type GitContextProvider } from "../git/gitContextProvider.js";
 import { ToolPermissionStore, type ToolPermissionLevel } from "../security/toolPermissions.js";
-import type { PermissionMode } from "../security/permissionManager.js";
+import type { Approver, PermissionMode } from "../security/permissionManager.js";
 import { TsLanguageServiceManager } from "../lsp/tsLanguageService.js";
 import { McpHubManager } from "../hub/mcpHub.js";
 import { SkillsManager } from "../skills/skillsManager.js";
@@ -70,6 +70,8 @@ export class AppServices {
   readonly ideHooks?: IdeBridgeHooks;
 
   permissionMode: PermissionMode;
+  /** Human-in-the-loop prompt used by "ask" mode (set by the IDE host; absent when headless). */
+  approver?: Approver;
   workspace!: WorkspaceManager;
   security!: SecurityEngine;
   git!: GitContextProvider;

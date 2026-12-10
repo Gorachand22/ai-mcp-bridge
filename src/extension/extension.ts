@@ -56,7 +56,9 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand("aiMcpBridge.stop", () => controller?.stopServer()),
     vscode.commands.registerCommand("aiMcpBridge.restart", () => controller?.restartServer()),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
-      void controller?.bindCurrentWorkspaces().then(() => controller?.restartServer());
+      void controller?.bindCurrentWorkspaces().then((bound) =>
+        bound ? controller?.restartServer() : controller?.stopServer()
+      );
     })
   );
 

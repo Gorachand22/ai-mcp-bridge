@@ -3,12 +3,15 @@ import type { McpHubSnapshot } from "../hub/mcpHub.js";
 import type { SkillsSnapshot } from "../skills/skillsManager.js";
 import type { AuditRecord } from "../audit/auditEngine.js";
 import type { PermissionMode } from "../security/permissionManager.js";
+import type { OAuthClientSummary } from "../auth/oauthStore.js";
 
 export interface ExtensionUiState {
   running: boolean;
   port: number;
   host: string;
   requireAuth: boolean;
+  allowQueryToken: boolean;
+  oauthClients: OAuthClientSummary[];
   permissionMode: PermissionMode;
   publicBaseUrl: string;
   token: string;
@@ -459,10 +462,12 @@ export function renderControlCenterHtml(nonce: string): string {
           <span class="muted" style="color:var(--text);font-weight:600">Permission Mode</span>
           <div class="pill-group" id="modePills">
             <button class="pill" data-mode="turbo">Turbo</button>
-            <button class="pill" data-mode="read-only">Read-Only</button>
+            <button class="pill" data-mode="ask">Ask</button>
             <button class="pill" data-mode="strict">Strict</button>
+            <button class="pill" data-mode="read-only">Read-Only</button>
           </div>
         </div>
+        <div class="muted" id="modeHint" style="margin:-4px 0 10px"></div>
         <div class="row between" style="margin-bottom:10px">
           <div>
             <label class="field" style="margin-top:0">HTTP Port</label>
@@ -486,6 +491,23 @@ export function renderControlCenterHtml(nonce: string): string {
           <button id="copyToken" class="sm copy-btn">Copy</button>
           <button id="rotateToken" class="sm danger">Rotate</button>
         </div>
+        <div class="muted" style="margin-top:6px">Rotate also disconnects every OAuth client below.</div>
+        <div class="row between" style="margin-top:10px">
+          <div>
+            <span class="muted" style="color:var(--text);font-weight:600">Allow token in URL (?token=)</span>
+            <div class="muted">Needed only for clients without OAuth. URLs end up in proxy logs, so prefer OAuth.</div>
+          </div>
+          <label class="switch">
+            <input id="queryTokenToggle" type="checkbox" />
+            <span class="slider"></span>
+          </label>
+        </div>
+      </div>
+
+      <div class="glass">
+        <div class="card-title">Connected OAuth Clients</div>
+        <div class="muted" style="margin-bottom:8px">Apps that connected through the OAuth consent page. Each has its own revocable token.</div>
+        <div id="oauthClientList"></div>
       </div>
     </div>
 
@@ -611,6 +633,7 @@ export function renderControlCenterHtml(nonce: string): string {
 
     $("copyToken").onclick = () => flashCopy($("copyToken"), state?.token || "");
     $("rotateToken").onclick = () => vscode.postMessage({ type: "rotateToken" });
+    $("queryTokenToggle").onchange = () => vscode.postMessage({ type: "setAllowQueryToken", value: $("queryTokenToggle").checked });
     $("copyLocalUrl").onclick = () => flashCopy($("copyLocalUrl"), localEndpoint());
     $("copyLocalWithToken").onclick = () => flashCopy($("copyLocalWithToken"), withToken(localEndpoint()));
     $("copyPublicUrl").onclick = () => flashCopy($("copyPublicUrl"), publicEndpoint());
@@ -737,12 +760,47 @@ export function renderControlCenterHtml(nonce: string): string {
       document.querySelectorAll("#modePills .pill").forEach((p) => {
         p.classList.toggle("active", p.dataset.mode === state.permissionMode);
       });
+      $("modeHint").textContent = MODE_HINTS[state.permissionMode] || "";
+      $("queryTokenToggle").checked = state.allowQueryToken;
+      renderOAuthClients();
 
       renderCategories();
       renderTools();
       renderHub();
       renderSkills();
       renderAudit();
+    }
+
+    const MODE_HINTS = {
+      turbo: "Fully autonomous: every enabled tool runs without asking. Use only with a token you trust.",
+      ask: "Routine reads/edits run; shell commands, deletes, moves and sensitive files ask you in VS Code first.",
+      strict: "Only tools set to 'always allow' run; risky actions are refused.",
+      "read-only": "Only read and inspect tools run. Nothing can be changed.",
+    };
+
+    function renderOAuthClients() {
+      const list = $("oauthClientList");
+      list.innerHTML = "";
+      const clients = state.oauthClients || [];
+      if (!clients.length) {
+        list.innerHTML = '<div class="muted">No OAuth clients connected.</div>';
+        return;
+      }
+      for (const c of clients) {
+        const row = document.createElement("div");
+        row.className = "tool-row";
+        row.innerHTML =
+          '<div class="tool-info"><div class="tool-name">' + esc(c.clientName || "MCP Client") +
+          ' <span class="muted">' + esc(c.redirectHosts.join(", ")) + '</span></div>' +
+          '<div class="tool-desc">Connected ' + esc(new Date(c.createdAt).toLocaleString()) +
+          ' · ' + c.activeTokens + ' active token(s)</div></div>';
+        const btn = document.createElement("button");
+        btn.className = "sm danger";
+        btn.textContent = "Revoke";
+        btn.onclick = () => vscode.postMessage({ type: "revokeOAuthClient", clientId: c.clientId });
+        row.appendChild(btn);
+        list.appendChild(row);
+      }
     }
 
     function renderCategories() {

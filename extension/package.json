@@ -1,7 +1,7 @@
 {
   "name": "ai-mcp-bridge",
   "displayName": "AI MCP Bridge",
-  "description": "Universal, token-optimized MCP server & dynamic Local MCP Hub for Gemini, Claude, ChatGPT, and Cursor: 49 workspace/editing/execution/LSP/image tools plus dynamic tool_discovery over downstream MCPs.",
+  "description": "Turn any web AI (ChatGPT, Claude, Gemini) into a local coding agent: a secure MCP server with workspace, editing, shell, git, LSP and media tools, OAuth for remote clients, approval prompts, and a Local MCP Hub.",
   "version": "1.0.0",
   "publisher": "ai-mcp-bridge",
   "license": "MIT",
@@ -86,8 +86,19 @@
         },
         "aiMcpBridge.permissionMode": {
           "type": "string",
-          "enum": ["turbo", "read-only", "strict"],
-          "default": "turbo",
+          "enum": [
+            "turbo",
+            "ask",
+            "strict",
+            "read-only"
+          ],
+          "enumDescriptions": [
+            "Fully autonomous: every enabled tool runs without prompts.",
+            "Routine work runs; shell commands, deletes, moves and sensitive files ask for approval in VS Code.",
+            "Only tools marked 'always allow' run; risky actions are refused.",
+            "Only read/inspect tools run."
+          ],
+          "default": "ask",
           "description": "Permission policy for MCP tool calls."
         },
         "aiMcpBridge.publicBaseUrl": {
@@ -99,6 +110,11 @@
           "type": "boolean",
           "default": true,
           "description": "Automatically start the MCP server when a workspace is open."
+        },
+        "aiMcpBridge.allowQueryToken": {
+          "type": "boolean",
+          "default": true,
+          "description": "Accept the auth token as a URL query parameter (?token=) for clients that cannot send headers or use OAuth. URLs are often logged by proxies, so prefer OAuth."
         }
       }
     }
