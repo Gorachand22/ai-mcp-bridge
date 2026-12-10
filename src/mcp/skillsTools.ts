@@ -7,13 +7,12 @@ export function registerSkillsTools(server: McpServer, ctx: ToolHandlersContext)
   server.registerTool(
     "load_skill",
     {
-      description:
-        "List available agent skills (name, short description, source, companion file count). Lightweight discovery index — call get_skill(name) to read full instructions for a chosen skill.",
+      description: "List available skills; then read one with get_skill.",
       inputSchema: {
         query: z
           .string()
           .optional()
-          .describe("Optional case-insensitive substring filter against skill name or description")
+          .describe("Filter")
       }
     },
     async ({ query }) =>
@@ -42,16 +41,15 @@ export function registerSkillsTools(server: McpServer, ctx: ToolHandlersContext)
   server.registerTool(
     "get_skill",
     {
-      description:
-        "Load a skill's SKILL.md instructions (bounded to 400 lines / 32KB) plus its companion file list, or read a specific companion file (e.g. references/guide.md) inside that skill.",
+      description: "Read a skill's SKILL.md (bounded) or one of its companion files.",
       inputSchema: {
-        name: z.string().min(1).describe("Exact skill name returned by load_skill"),
+        name: z.string().min(1),
         file: z
           .string()
           .optional()
-          .describe("Optional relative companion file path inside the skill folder (defaults to SKILL.md)"),
+          .describe("Companion file (default SKILL.md)"),
         offset: z.number().int().min(1).optional().describe("1-based start line (default 1)"),
-        limit: z.number().int().min(1).max(800).optional().describe("Max lines to return (default 400)")
+        limit: z.number().int().min(1).max(800).optional().describe("Default 400")
       }
     },
     async ({ name, file, offset, limit }) =>

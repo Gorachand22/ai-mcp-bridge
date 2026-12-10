@@ -34,7 +34,7 @@ The server only ever listens on `127.0.0.1`. Remote access goes through a tunnel
 
 ## Features
 
-- **64 built-in tools** for a full coding loop: explore, read narrowly, edit atomically, run and wait for processes, test, diagnose, review the diff, commit.
+- **61 built-in tools** for a full coding loop: explore, read narrowly, edit atomically, run and wait for processes, test, diagnose, review the diff, commit.
 - **Works with web chats that never wake up on their own.** `wait_for` blocks on the server (no tokens spent) until a build finishes, a server opens a port or a log line appears, and the built-in agent playbook tells the model to keep working in the same turn.
 - **Undo that covers whole operations.** `undo_edit` reverts multi-file patches, deletes and moves in one call.
 - **Media of any size.** `read_image` takes up to 8 images per call. `read_video` turns a 1 GB recording into a contact-sheet overview, keyframes or a clip sized to what the model can accept. `read_audio` streams long recordings as compact speech windows. (Needs [ffmpeg](https://ffmpeg.org) for anything beyond small files.)
@@ -105,8 +105,8 @@ Click **Copy Client JSON** in the Control Center, or point the client at `http:/
 | Explore & read | `list_dir`, `read_file`, `read_files`, `glob_files`, `search_file`, `file_outline`, `read_symbol` |
 | Edit & filesystem | `edit_file`, `edit_lines`, `write_file`, `apply_patch`, `undo_edit`, `create_file`, `move_path`, `delete_file`, `create_directory`, `delete_directory` |
 | Semantic code (TS/JS) | `find_symbol`, `find_referencing_symbols`, `replace_symbol_body`, `insert_after_symbol`, `insert_before_symbol`, `rename_symbol` |
-| Execution | `run_command`, `start_process`, `wait_for`, `read_process_output`, `wait_for_process`, `send_process_input`, `stop_process`, `list_processes`, `read_terminal`, `run_tests` |
-| Diagnostics & LSP | `get_diagnostics`, `lsp_document_symbols`, `lsp_go_to_definition`, `lsp_find_references`, `lsp_hover` |
+| Execution | `run_command`, `start_process`, `wait_for`, `read_process_output`, `send_process_input`, `stop_process`, `list_processes`, `run_tests` |
+| Diagnostics & LSP | `get_diagnostics`, `lsp_go_to_definition`, `lsp_find_references`, `lsp_hover` |
 | Git | `git_status`, `git_branch`, `git_diff`, `git_log`, `git_show`, `git_staged_diff`, `git_stage`, `git_commit` |
 | Media | `read_image`, `read_audio`, `read_video` |
 | Memory & context | `get_project_context`, `update_project_context`, `add_project_decision`, `manage_tasks`, `get_workspace_info`, `get_active_editor` |

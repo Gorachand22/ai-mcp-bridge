@@ -10,7 +10,7 @@ import { SERVER_VERSION } from "../version.js";
 import { HttpBodyError, readJsonBody, sendJson, setCorsHeaders } from "../core/http.js";
 import type { Logger } from "../logger.js";
 import { PermissionManager } from "../security/permissionManager.js";
-import { DISCOVERY_TOOL_NAMES, toolAnnotations } from "../security/toolPermissions.js";
+import { DISCOVERY_TOOL_NAMES, toolAnnotations, toolTitle } from "../security/toolPermissions.js";
 import { detectProject } from "../execution/testRunner.js";
 import {
   extractClientInfoName,
@@ -93,7 +93,7 @@ export function createBridgeMcpServer(
     const annotations = toolAnnotations(name);
     const cfg = config as { annotations?: Record<string, unknown>; title?: string };
     const finalConfig = annotations
-      ? { ...cfg, title: cfg.title ?? annotations.title, annotations: { ...annotations, ...cfg.annotations } }
+      ? { ...cfg, title: cfg.title ?? toolTitle(name), annotations: { ...annotations, ...cfg.annotations } }
       : config;
     const handle = origRegisterTool(name, finalConfig, wrappedCb);
     registeredTools.set(name, handle);
@@ -122,6 +122,7 @@ export function createBridgeMcpServer(
 
   registerMcpTools(server, ctx);
   registerBridgeResources(server, services);
+  compactToolListing(server);
 
   const shouldToolBeEnabled = (toolName: string): boolean => {
     if (services.toolPermissions.isBlocked(toolName)) {
@@ -521,4 +522,28 @@ function sendJsonRpcError(
     body && typeof body === "object" && "id" in body ? (body as { id: unknown }).id : null;
   res.writeHead(status, { "Content-Type": "application/json" });
   res.end(JSON.stringify({ jsonrpc: "2.0", error: { code, message }, id }));
+}
+
+type RequestHandler = (request: unknown, extra: unknown) => Promise<unknown>;
+
+/**
+ * The tool list is sent to the model at the start of every chat, so every byte costs tokens.
+ * Strip fields that carry no information for clients: the JSON Schema `$schema` URI on each
+ * input schema and the default `execution: {taskSupport: "forbidden"}`.
+ */
+function compactToolListing(server: McpServer): void {
+  const handlers = (server.server as unknown as { _requestHandlers?: Map<string, RequestHandler> })._requestHandlers;
+  const original = handlers?.get("tools/list");
+  if (!handlers || !original) return;
+  handlers.set("tools/list", async (request, extra) => {
+    const result = (await original(request, extra)) as { tools?: Array<Record<string, unknown>> };
+    for (const tool of result.tools ?? []) {
+      const schema = tool.inputSchema as Record<string, unknown> | undefined;
+      if (schema) delete schema.$schema;
+      const execution = tool.execution as { taskSupport?: string } | undefined;
+      if (execution && Object.keys(execution).length === 1 && execution.taskSupport === "forbidden") delete tool.execution;
+      if (tool._meta === undefined) delete tool._meta;
+    }
+    return result;
+  });
 }

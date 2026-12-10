@@ -197,7 +197,7 @@ test("Full agentic MCP suite: 48 tools, token safety, multi-edit, outline, curso
     // 4. List tools -> verify all 61 baseline tools (including semantic, skills, audio/video media)
     const listed = await mcpRpc(baseUrl, "tools/list", {}, { token, sessionId: init.sessionId, id: 2 });
     const toolNames: string[] = listed.body.result.tools.map((t: any) => t.name);
-    assert.equal(toolNames.length, 61);
+    assert.equal(toolNames.length, 58);
     assert.ok(toolNames.includes("read_image"));
     assert.ok(toolNames.includes("read_audio"));
     assert.ok(toolNames.includes("read_video"));
@@ -208,7 +208,7 @@ test("Full agentic MCP suite: 48 tools, token safety, multi-edit, outline, curso
       "read_symbol",
       "edit_lines",
       "move_path",
-      "wait_for_process",
+      "wait_for",
       "git_stage",
       "git_commit",
       "manage_tasks",
@@ -384,7 +384,7 @@ test("Full agentic MCP suite: 48 tools, token safety, multi-edit, outline, curso
       .catch(() => false);
     assert.equal(movedExists, true);
 
-    // 10. Process incremental cursor + wait_for_process
+    // 10. Process incremental cursor + wait_for
     const startProc = await mcpRpc(
       baseUrl,
       "tools/call",
@@ -400,11 +400,11 @@ test("Full agentic MCP suite: 48 tools, token safety, multi-edit, outline, curso
     const waited = await mcpRpc(
       baseUrl,
       "tools/call",
-      { name: "wait_for_process", arguments: { processId: procId, waitMs: 3000 } },
+      { name: "wait_for", arguments: { processId: procId, seconds: 5 } },
       { token, sessionId: init.sessionId, id: 16 }
     );
-    const waitJson = JSON.parse(waited.body.result.content[0].text);
-    assert.ok(waitJson.stdout.includes("step1") && waitJson.stdout.includes("step2"));
+    const waitJson = JSON.parse(waited.body.result.content[0].text).process;
+    assert.ok(waitJson.outputTail.includes("step1") && waitJson.outputTail.includes("step2"));
     assert.ok(waitJson.stdoutCursor > 0);
     await mcpRpc(
       baseUrl,
@@ -621,11 +621,11 @@ test("Dynamic McpHub + tool_discovery + live per-tool toggles + self-loop guard"
     });
 
     const initialList = await mcpRpc(baseUrl, "tools/list", {}, { sessionId: init.sessionId, id: 2 });
-    assert.equal(initialList.body.result.tools.length, 61);
+    assert.equal(initialList.body.result.tools.length, 58);
 
     services.toolPermissions.setLevel("delete_file", "blocked");
     const afterBlock = await mcpRpc(baseUrl, "tools/list", {}, { sessionId: init.sessionId, id: 3 });
-    assert.equal(afterBlock.body.result.tools.length, 60);
+    assert.equal(afterBlock.body.result.tools.length, 57);
     assert.ok(!afterBlock.body.result.tools.some((t: any) => t.name === "delete_file"));
 
     const dummyPath = path.resolve("test/fixtures/dummyMcp.mjs");
@@ -647,7 +647,7 @@ test("Dynamic McpHub + tool_discovery + live per-tool toggles + self-loop guard"
     assert.equal(snap.servers[0]!.tools.length, 3);
 
     const withHub = await mcpRpc(baseUrl, "tools/list", {}, { sessionId: init.sessionId, id: 4 });
-    assert.equal(withHub.body.result.tools.length, 63);
+    assert.equal(withHub.body.result.tools.length, 60);
 
     const discRes = await mcpRpc(
       baseUrl,
@@ -1065,11 +1065,11 @@ test("Audit fixes: cross-session undo_edit, cmd.exe start_process, clean Python 
       const waitRes = await mcpRpc(
         baseUrl,
         "tools/call",
-        { name: "wait_for_process", arguments: { processId: started.processId, waitMs: 5000 } },
+        { name: "wait_for", arguments: { processId: started.processId, seconds: 5 } },
         { sessionId: s2.sessionId, id: 6 }
       );
-      const out = JSON.parse(waitRes.body.result.content[0].text);
-      assert.ok(out.stdout.includes("CMD_DIRECT_OK"));
+      const out = JSON.parse(waitRes.body.result.content[0].text).process;
+      assert.ok(out.outputTail.includes("CMD_DIRECT_OK"));
       assert.equal(out.status, "exited");
       assert.equal(out.exitCode, 0);
 

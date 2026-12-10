@@ -20,15 +20,14 @@ export function registerSemanticTools(
   server.registerTool(
     "find_symbol",
     {
-      description:
-        "Find symbols (classes, functions, methods) by name path pattern (e.g. 'method', 'Class/method', '/Class/method') across the workspace or a scoped file/folder.",
+      description: "Find symbols by name path ('fn', 'Class/method') in the workspace or a file/folder. include_body returns source.",
       inputSchema: {
-        name_path_pattern: z.string().describe("Symbol name or path (e.g. 'updateContext' or 'ContextEngine/updateContext')"),
-        relative_path: z.string().optional().describe("Optional workspace-relative file or folder scope"),
-        depth: z.number().int().min(0).max(3).optional().describe("Child symbol depth to include (default 0)"),
-        include_body: z.boolean().optional().describe("Include symbol source code lines (default false)"),
-        substring_matching: z.boolean().optional().describe("Allow substring match on final segment"),
-        max_matches: z.number().int().positive().max(200).optional().describe("Max symbol matches (default 50)"),
+        name_path_pattern: z.string().describe("Name or 'Class/method'"),
+        relative_path: z.string().optional().describe("Scope"),
+        depth: z.number().int().min(0).max(3).optional().describe("Child depth (default 0)"),
+        include_body: z.boolean().optional().describe("Include source"),
+        substring_matching: z.boolean().optional().describe("Substring match"),
+        max_matches: z.number().int().positive().max(200).optional().describe("Default 50"),
       },
     },
     async ({ name_path_pattern, relative_path, depth, include_body, substring_matching, max_matches }) =>
@@ -48,8 +47,7 @@ export function registerSemanticTools(
   server.registerTool(
     "find_referencing_symbols",
     {
-      description:
-        "Find all references to a named symbol across the workspace with file, line, and code snippet context.",
+      description: "Where a symbol is used: file, line, enclosing symbol and snippet.",
       inputSchema: {
         name_path: z.string().describe("Symbol name path inside relative_path"),
         relative_path: z.string().describe("Workspace-relative file containing the symbol"),
@@ -65,11 +63,10 @@ export function registerSemanticTools(
   server.registerTool(
     "replace_symbol_body",
     {
-      description:
-        "Replace the complete definition/body of a named symbol without guessing line numbers. Supports undo_edit.",
+      description: "Replace a symbol's whole definition by name (no line numbers needed).",
       inputSchema: {
         name_path: z.string().describe("Symbol name path (e.g. 'addNumbers' or 'Class/method')"),
-        relative_path: z.string().describe("Workspace-relative file path"),
+        relative_path: z.string(),
         body: z.string().describe("Complete replacement symbol definition/body"),
       },
     },
@@ -83,10 +80,10 @@ export function registerSemanticTools(
   server.registerTool(
     "insert_after_symbol",
     {
-      description: "Insert code immediately after a named symbol in a file. Supports undo_edit.",
+      description: "Insert code right after a named symbol.",
       inputSchema: {
         name_path: z.string().describe("Anchor symbol name path"),
-        relative_path: z.string().describe("Workspace-relative file path"),
+        relative_path: z.string(),
         body: z.string().describe("Code block to insert after the symbol"),
       },
     },
@@ -105,10 +102,10 @@ export function registerSemanticTools(
   server.registerTool(
     "insert_before_symbol",
     {
-      description: "Insert code immediately before a named symbol in a file. Supports undo_edit.",
+      description: "Insert code right before a named symbol (imports, decorators).",
       inputSchema: {
         name_path: z.string().describe("Anchor symbol name path"),
-        relative_path: z.string().describe("Workspace-relative file path"),
+        relative_path: z.string(),
         body: z.string().describe("Code block to insert before the symbol"),
       },
     },
@@ -127,12 +124,11 @@ export function registerSemanticTools(
   server.registerTool(
     "rename_symbol",
     {
-      description:
-        "Atomically rename a symbol across all referencing files in the workspace (TS/JS semantic rename with undo_edit support).",
+      description: "Rename a TS/JS symbol in every file that references it.",
       inputSchema: {
         name_path: z.string().describe("Symbol name path inside relative_path"),
         relative_path: z.string().describe("Workspace-relative file containing the symbol"),
-        new_name: z.string().describe("New identifier name"),
+        new_name: z.string(),
       },
     },
     async ({ name_path, relative_path, new_name }) =>

@@ -31,12 +31,11 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
   server.registerTool(
     "write_file",
     {
-      description:
-        "Overwrite an existing file (or create if create_if_missing is true). Prefer edit_file or edit_lines for partial updates.",
+      description: "Overwrite a whole file (create_if_missing to create). Prefer edit_file for partial changes.",
       inputSchema: {
-        path: z.string().describe("Workspace-relative file path"),
-        content: z.string().describe("Full new file content"),
-        create_if_missing: z.boolean().optional().describe("Create file and parent dirs if missing (default false)"),
+        path: z.string(),
+        content: z.string(),
+        create_if_missing: z.boolean().optional().describe("Create if missing"),
       },
     },
     async ({ path: filePath, content, create_if_missing }) => {
@@ -95,13 +94,12 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
   server.registerTool(
     "edit_file",
     {
-      description:
-        "Surgically edit an existing file. Pass either single (old_string + new_string) OR atomic multi-hunk edits[] array in one call. Supports optional expected_hash conflict guard.",
+      description: "Replace exact text: old_string/new_string, or edits[] applied atomically. expected_hash (from read_file) rejects stale edits.",
       inputSchema: {
-        path: z.string().describe("Workspace-relative file path"),
-        old_string: z.string().optional().describe("Exact text block to replace (for single edit)"),
-        new_string: z.string().optional().describe("Replacement text (for single edit)"),
-        replace_all: z.boolean().optional().describe("Replace all occurrences (default false)"),
+        path: z.string(),
+        old_string: z.string().optional().describe("Exact text to replace"),
+        new_string: z.string().optional().describe("Replacement text"),
+        replace_all: z.boolean().optional().describe("Default false"),
         edits: z
           .array(
             z.object({
@@ -112,8 +110,8 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
           )
           .min(1)
           .optional()
-          .describe("Ordered list of atomic edits applied sequentially to the file"),
-        expected_hash: z.string().optional().describe("Optional SHA-256 prefix or full hash from read_file to guard against concurrent edits"),
+          .describe("Atomic edits, applied in order"),
+        expected_hash: z.string().optional().describe("Hash from read_file"),
       },
     },
     async ({ path: filePath, old_string, new_string, replace_all, edits, expected_hash }) => {
@@ -181,10 +179,9 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
   server.registerTool(
     "edit_lines",
     {
-      description:
-        "Replace (or insert into) a file by 1-based inclusive line range [start_line, end_line]. Set end_line = start_line - 1 to insert without deleting lines.",
+      description: "Replace lines start_line..end_line (1-based, inclusive). end_line = start_line - 1 inserts.",
       inputSchema: {
-        path: z.string().describe("Workspace-relative file path"),
+        path: z.string(),
         start_line: z.number().int().positive().describe("1-based start line"),
         end_line: z.number().int().nonnegative().describe("1-based inclusive end line (or start_line - 1 for pure insert)"),
         new_content: z.string().describe("Replacement text (empty string deletes the line range)"),
@@ -232,8 +229,7 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
   server.registerTool(
     "apply_patch",
     {
-      description:
-        "Apply a multi-file patch in '*** Begin Patch' / '*** End Patch' format (supports '*** Update File:', '*** Add File:', '*** Delete File:').",
+      description: "Apply a multi-file patch: '*** Begin Patch' ... '*** End Patch' with '*** Update/Add/Delete File:' sections.",
       inputSchema: {
         patch_text: z.string().describe("Full patch text in Begin/End Patch format"),
       },
@@ -383,9 +379,7 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
   server.registerTool(
     "undo_edit",
     {
-      description:
-        "Undo file changes made through this bridge. By default reverts the whole latest operation (one tool call: every file a rename_symbol / apply_patch / move / delete touched). " +
-        "Pass path to undo the latest operation touching that file, operationId to target a specific one, steps to undo several operations, or list: true to see the undo history without changing anything.",
+      description: "Undo bridge changes. Default: the whole last operation (every file, delete and move it made). path/operationId to target one, steps for several, list: true to view history.",
       inputSchema: {
         path: z.string().optional().describe("Undo the latest operation that touched this workspace-relative path"),
         operationId: z.string().optional().describe("Undo a specific operation id from list: true"),
@@ -478,10 +472,10 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
   server.registerTool(
     "create_file",
     {
-      description: "Create a new file (auto-creates missing parent directories).",
+      description: "Create a file (parent folders included).",
       inputSchema: {
-        path: z.string().describe("Workspace-relative file path"),
-        content: z.string().describe("Full file content"),
+        path: z.string(),
+        content: z.string(),
       },
     },
     async ({ path: filePath, content }) => {
@@ -518,10 +512,10 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
   server.registerTool(
     "move_path",
     {
-      description: "Move or rename a file or directory within the same workspace root.",
+      description: "Move or rename a file or folder.",
       inputSchema: {
-        from: z.string().describe("Source workspace-relative path"),
-        to: z.string().describe("Destination workspace-relative path"),
+        from: z.string(),
+        to: z.string(),
       },
     },
     async ({ from, to }) => {
@@ -555,8 +549,8 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
   server.registerTool(
     "delete_file",
     {
-      description: "Delete a workspace file.",
-      inputSchema: { path: z.string().describe("Workspace-relative file path") },
+      description: "Delete a file.",
+      inputSchema: { path: z.string() },
     },
     async ({ path: filePath }) => {
       return runTool(ctx, "delete_file", filePath, async () => {
@@ -608,8 +602,8 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
   server.registerTool(
     "create_directory",
     {
-      description: "Create a directory (auto-creates missing parents).",
-      inputSchema: { path: z.string().describe("Workspace-relative directory path") },
+      description: "Create a folder (parents included).",
+      inputSchema: { path: z.string() },
     },
     async ({ path: dirPath }) => {
       return runTool(ctx, "create_directory", dirPath, async () => {
@@ -637,8 +631,8 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
   server.registerTool(
     "delete_directory",
     {
-      description: "Delete a directory and its contents.",
-      inputSchema: { path: z.string().describe("Workspace-relative directory path") },
+      description: "Delete a folder and its contents.",
+      inputSchema: { path: z.string() },
     },
     async ({ path: dirPath }) => {
       return runTool(ctx, "delete_directory", dirPath, async () => {

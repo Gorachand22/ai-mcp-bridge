@@ -10,9 +10,9 @@ export function registerGitTools(server: McpServer, ctx: ToolHandlersContext): v
   server.registerTool(
     "git_status",
     {
-      description: "Read-only git status for the workspace root (or an optional nested repo subfolder path).",
+      description: "Git status. path selects a nested repo.",
       inputSchema: {
-        path: z.string().optional().describe("Optional workspace-relative folder/file path (useful for nested git repos)"),
+        path: z.string().optional().describe("Nested repo folder"),
       },
     },
     async ({ path: scope }) =>
@@ -22,9 +22,9 @@ export function registerGitTools(server: McpServer, ctx: ToolHandlersContext): v
   server.registerTool(
     "git_branch",
     {
-      description: "Read-only current git branch metadata (supports optional nested repo path).",
+      description: "Current git branch. path selects a nested repo.",
       inputSchema: {
-        path: z.string().optional().describe("Optional workspace-relative folder/file path for nested git repos"),
+        path: z.string().optional().describe("Nested repo folder"),
       },
     },
     async ({ path: scope }) =>
@@ -34,10 +34,10 @@ export function registerGitTools(server: McpServer, ctx: ToolHandlersContext): v
   server.registerTool(
     "git_diff",
     {
-      description: "Read-only bounded git diff. Supports statOnly for token efficiency.",
+      description: "Unstaged diff (bounded). statOnly for a summary.",
       inputSchema: {
-        path: z.string().optional().describe("Optional workspace-relative path scope"),
-        statOnly: z.boolean().optional().describe("Return only --stat summary (token saver)"),
+        path: z.string().optional().describe("Scope"),
+        statOnly: z.boolean().optional().describe("Only --stat"),
         maxBytes: z.number().int().positive().optional().describe("Max diff bytes (default 65536)"),
       },
     },
@@ -63,8 +63,7 @@ export function registerGitTools(server: McpServer, ctx: ToolHandlersContext): v
   server.registerTool(
     "git_stage",
     {
-      description:
-        "Stage explicit workspace paths for commit (sensitive paths like .env are blocked from accidental staging).",
+      description: "Stage files for commit (.env and secret files are refused).",
       inputSchema: {
         paths: z.array(z.string()).min(1).describe("Workspace-relative file paths (or ['.']) to stage"),
       },
@@ -86,9 +85,9 @@ export function registerGitTools(server: McpServer, ctx: ToolHandlersContext): v
   server.registerTool(
     "git_commit",
     {
-      description: "Create a git commit from currently staged changes.",
+      description: "Commit staged changes.",
       inputSchema: {
-        message: z.string().min(1).describe("Commit message"),
+        message: z.string().min(1),
       },
     },
     async ({ message }) => {

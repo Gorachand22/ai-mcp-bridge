@@ -3,7 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { BridgeError } from "../core/errors.js";
 import { isSensitivePath } from "../security/sensitivePathDetector.js";
-import { isSupportedTsFile, type LspLocationItem } from "../lsp/tsLanguageService.js";
+import type { LspLocationItem } from "../lsp/tsLanguageService.js";
 import { runTool, okJson, type ToolHandlersContext } from "./toolRuntime.js";
 
 function toWorkspaceRelative(ctx: ToolHandlersContext, fsPath: string): string | undefined {
@@ -60,37 +60,13 @@ async function resolveLspTarget(
 
 export function registerLspTools(server: McpServer, ctx: ToolHandlersContext): void {
   server.registerTool(
-    "lsp_document_symbols",
-    {
-      description:
-        "List functions, classes, methods, and symbols with line numbers in a workspace TypeScript/JavaScript file.",
-      inputSchema: {
-        path: z.string().describe("Workspace-relative file path"),
-      },
-    },
-    async ({ path: filePath }) => {
-      return runTool(ctx, "lsp_document_symbols", filePath, async () => {
-        const { absPath, rootPath, displayPath } = await resolveLspTarget(ctx, filePath);
-        const symbols = ctx.services.lsp.getDocumentSymbols(absPath, rootPath);
-        return okJson({
-          path: displayPath,
-          supported: isSupportedTsFile(absPath),
-          count: symbols.length,
-          symbols,
-        });
-      });
-    }
-  );
-
-  server.registerTool(
     "lsp_go_to_definition",
     {
-      description:
-        "Find the definition location of a symbol at a 1-based line and character position using the built-in TS/JS language service.",
+      description: "Definition of the TS/JS symbol at line/character.",
       inputSchema: {
-        path: z.string().describe("Workspace-relative file path"),
-        line: z.number().int().positive().describe("1-based line number"),
-        character: z.number().int().positive().describe("1-based column number"),
+        path: z.string(),
+        line: z.number().int().positive().describe("1-based"),
+        character: z.number().int().positive().describe("1-based"),
       },
     },
     async ({ path: filePath, line, character }) => {
@@ -105,12 +81,11 @@ export function registerLspTools(server: McpServer, ctx: ToolHandlersContext): v
   server.registerTool(
     "lsp_find_references",
     {
-      description:
-        "Find all workspace references to a symbol at a 1-based line and character position using the built-in TS/JS language service.",
+      description: "All references to the TS/JS symbol at line/character.",
       inputSchema: {
-        path: z.string().describe("Workspace-relative file path"),
-        line: z.number().int().positive().describe("1-based line number"),
-        character: z.number().int().positive().describe("1-based column number"),
+        path: z.string(),
+        line: z.number().int().positive().describe("1-based"),
+        character: z.number().int().positive().describe("1-based"),
       },
     },
     async ({ path: filePath, line, character }) => {
@@ -126,12 +101,11 @@ export function registerLspTools(server: McpServer, ctx: ToolHandlersContext): v
   server.registerTool(
     "lsp_hover",
     {
-      description:
-        "Get type signature and documentation hover info for a symbol at a 1-based line and character position.",
+      description: "Type signature and docs of the TS/JS symbol at line/character.",
       inputSchema: {
-        path: z.string().describe("Workspace-relative file path"),
-        line: z.number().int().positive().describe("1-based line number"),
-        character: z.number().int().positive().describe("1-based column number"),
+        path: z.string(),
+        line: z.number().int().positive().describe("1-based"),
+        character: z.number().int().positive().describe("1-based"),
       },
     },
     async ({ path: filePath, line, character }) => {

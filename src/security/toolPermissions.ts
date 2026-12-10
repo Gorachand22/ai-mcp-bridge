@@ -63,11 +63,9 @@ export const MCP_TOOL_DEFINITIONS: ToolDefinition[] = [
   { name: "run_command", title: "Run command", category: "Execution", description: "Execute a shell command with optional auto-backgrounding.", effect: "execute" },
   { name: "start_process", title: "Start process", category: "Execution", description: "Start a managed background process.", effect: "execute" },
   { name: "read_process_output", title: "Read process output", category: "Execution", description: "Read incremental stdout/stderr from a managed process.", effect: "read" },
-  { name: "wait_for_process", title: "Wait for process", category: "Execution", description: "Wait for process output or exit without polling.", effect: "read" },
   { name: "send_process_input", title: "Send process input", category: "Execution", description: "Write stdin to a managed process.", effect: "write" },
   { name: "stop_process", title: "Stop process", category: "Execution", description: "Stop a managed process.", effect: "destructive" },
   { name: "list_processes", title: "List processes", category: "Execution", description: "List managed processes.", effect: "read" },
-  { name: "read_terminal", title: "Read terminal", category: "Execution", description: "Read recent managed process output.", effect: "read" },
   { name: "run_tests", title: "Run tests", category: "Execution", description: "Auto-detect and run workspace test suite.", effect: "execute" },
   { name: "get_diagnostics", title: "Get diagnostics", category: "Diagnostics", description: "Return workspace diagnostics.", effect: "read" },
   { name: "list_local_servers", title: "List local servers", category: "Network", description: "List detected local dev server ports.", effect: "read" },
@@ -81,7 +79,6 @@ export const MCP_TOOL_DEFINITIONS: ToolDefinition[] = [
   { name: "git_staged_diff", title: "Git staged diff", category: "Git", description: "Read staged git diff.", effect: "read" },
   { name: "git_stage", title: "Git stage", category: "Git", description: "Stage explicit workspace files.", effect: "write" },
   { name: "git_commit", title: "Git commit", category: "Git", description: "Commit staged changes with a message.", effect: "write" },
-  { name: "lsp_document_symbols", title: "Document symbols", category: "LSP", description: "List TS/JS symbols in a file.", effect: "read" },
   { name: "lsp_go_to_definition", title: "Go to definition", category: "LSP", description: "Find TS/JS symbol definition.", effect: "read" },
   { name: "lsp_find_references", title: "Find references", category: "LSP", description: "Find TS/JS symbol references.", effect: "read" },
   { name: "lsp_hover", title: "Hover info", category: "LSP", description: "Get TS/JS symbol signature and docs.", effect: "read" },
@@ -111,25 +108,27 @@ export const READ_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set(
 );
 
 export interface ToolAnnotations {
-  title: string;
   readOnlyHint: boolean;
   destructiveHint: boolean;
-  idempotentHint: boolean;
   openWorldHint: boolean;
 }
 
-const ANNOTATIONS_BY_EFFECT: Record<ToolEffect, Omit<ToolAnnotations, "title">> = {
-  read: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  write: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
-  destructive: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
-  execute: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
-  external: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+const ANNOTATIONS_BY_EFFECT: Record<ToolEffect, ToolAnnotations> = {
+  read: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  write: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  destructive: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+  execute: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+  external: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
 };
 
 /** MCP tool annotations for a built-in tool (undefined for unknown names). */
 export function toolAnnotations(name: string): ToolAnnotations | undefined {
   const def = MCP_TOOL_DEFINITIONS.find((t) => t.name === name);
-  return def ? { title: def.title, ...ANNOTATIONS_BY_EFFECT[def.effect] } : undefined;
+  return def ? { ...ANNOTATIONS_BY_EFFECT[def.effect] } : undefined;
+}
+
+export function toolTitle(name: string): string | undefined {
+  return MCP_TOOL_DEFINITIONS.find((t) => t.name === name)?.title;
 }
 
 export const DISCOVERY_TOOL_NAMES = new Set([

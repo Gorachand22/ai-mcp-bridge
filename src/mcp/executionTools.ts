@@ -30,8 +30,7 @@ function registerRunCommand(server: McpServer, ctx: ToolHandlersContext): void {
   server.registerTool(
     "run_command",
     {
-      description:
-        "Run a shell command in the workspace. On Windows defaults to cmd.exe (pass shell='powershell.exe' for PowerShell syntax). Pass background_after_ms to promote long-running commands into a managed process.",
+      description: "Run a shell command (Windows: cmd.exe; shell='powershell.exe' for PowerShell). background_after_ms turns a long run into a managed process.",
       inputSchema: {
         command: z.string().describe("Shell command to execute"),
         cwd: z.string().optional().describe("Workspace-relative working directory"),
@@ -41,8 +40,8 @@ function registerRunCommand(server: McpServer, ctx: ToolHandlersContext): void {
           .int()
           .positive()
           .optional()
-          .describe("Promote to background processId if still running after N ms"),
-        shell: z.string().optional().describe("Optional shell executable (e.g. 'powershell.exe', 'pwsh', '/bin/bash')"),
+          .describe("Background after N ms"),
+        shell: z.string().optional().describe("e.g. powershell.exe, /bin/bash"),
       },
     },
     async ({ command, cwd, timeout_ms, background_after_ms, shell }) => {
@@ -72,8 +71,7 @@ function registerProcessTools(server: McpServer, ctx: ToolHandlersContext): void
   server.registerTool(
     "start_process",
     {
-      description:
-        "Start a managed background process and immediately execute command non-interactively. Use read_process_output (with cursors) or wait_for_process to monitor output.",
+      description: "Start a background process (dev server, watcher, long build). Follow it with wait_for or read_process_output.",
       inputSchema: {
         command: z.string(),
         cwd: z.string().optional(),
@@ -101,14 +99,13 @@ function registerProcessTools(server: McpServer, ctx: ToolHandlersContext): void
   server.registerTool(
     "read_process_output",
     {
-      description:
-        "Read stdout/stderr from a managed process. Pass sinceStdout/sinceStderr cursors from the prior call to fetch only new output (saves tokens).",
+      description: "Read a managed process's output. Pass back the returned cursors to get only new output.",
       inputSchema: {
         processId: z.string(),
         maxLines: z.number().int().positive().optional(),
         maxBytes: z.number().int().positive().optional(),
-        sinceStdout: z.number().int().nonnegative().optional().describe("Prior stdoutCursor to read only delta output"),
-        sinceStderr: z.number().int().nonnegative().optional().describe("Prior stderrCursor to read only delta output"),
+        sinceStdout: z.number().int().nonnegative().optional().describe("stdoutCursor from the last call"),
+        sinceStderr: z.number().int().nonnegative().optional().describe("stderrCursor from the last call"),
       },
     },
     async ({ processId, maxLines, maxBytes, sinceStdout, sinceStderr }) => {
@@ -133,41 +130,9 @@ function registerProcessTools(server: McpServer, ctx: ToolHandlersContext): void
   );
 
   server.registerTool(
-    "wait_for_process",
-    {
-      description:
-        "Wait up to waitMs (max 30000ms) for a managed process to exit or emit new output without busy polling.",
-      inputSchema: {
-        processId: z.string(),
-        waitMs: z.number().int().positive().max(30000).optional().describe("Wait duration in ms (default 5000)"),
-        sinceStdout: z.number().int().nonnegative().optional(),
-        sinceStderr: z.number().int().nonnegative().optional(),
-      },
-    },
-    async ({ processId, waitMs, sinceStdout, sinceStderr }) => {
-      return runTool(ctx, "wait_for_process", processId, async () => {
-        try {
-          const out = await ctx.services.processes.waitForProcess(
-            processId,
-            waitMs ?? 5000,
-            sinceStdout,
-            sinceStderr
-          );
-          return okCompactJson(out);
-        } catch (err: unknown) {
-          if (err instanceof Error && err.message === "PROCESS_NOT_FOUND") {
-            throw new BridgeError("PROCESS_NOT_FOUND", "The requested process no longer exists.");
-          }
-          throw err;
-        }
-      });
-    }
-  );
-
-  server.registerTool(
     "send_process_input",
     {
-      description: "Write stdin to a running managed process.",
+      description: "Write to a managed process's stdin.",
       inputSchema: {
         processId: z.string(),
         input: z.string(),
@@ -191,7 +156,7 @@ function registerProcessTools(server: McpServer, ctx: ToolHandlersContext): void
   server.registerTool(
     "stop_process",
     {
-      description: "Stop a managed process (graceful SIGTERM first unless force is true).",
+      description: "Stop a managed process (force: true to kill).",
       inputSchema: {
         processId: z.string(),
         force: z.boolean().optional(),
@@ -216,7 +181,7 @@ function registerProcessTools(server: McpServer, ctx: ToolHandlersContext): void
   server.registerTool(
     "list_processes",
     {
-      description: "List processes started and tracked by ai-mcp-bridge.",
+      description: "List managed processes.",
       inputSchema: {},
     },
     async () =>
@@ -227,52 +192,13 @@ function registerProcessTools(server: McpServer, ctx: ToolHandlersContext): void
 }
 
 function registerReadTerminal(server: McpServer, ctx: ToolHandlersContext): void {
-  server.registerTool(
-    "read_terminal",
-    {
-      description: "Return recent output from managed processes.",
-      inputSchema: {
-        processId: z.string().optional(),
-        maxLines: z.number().int().positive().optional(),
-      },
-    },
-    async ({ processId, maxLines }) => {
-      return runTool(ctx, "read_terminal", processId, async () => {
-        const processes = ctx.services.processes.list();
-        const target =
-          processId ??
-          processes
-            .filter((p) => p.status === "running")
-            .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0]?.processId;
-
-        if (!target) {
-          return okCompactJson({
-            processId: null,
-            status: "idle",
-            stdout: "",
-            stderr: "",
-            truncated: false,
-          });
-        }
-
-        const out = ctx.services.processes.readOutput(target, maxLines ?? 200);
-        const summary = ctx.services.processes.getSummary(target);
-        return okCompactJson({
-          ...out,
-          startedAt: summary?.startedAt,
-          command: summary?.command,
-        });
-      });
-    }
-  );
 }
 
 function registerDiagnostics(server: McpServer, ctx: ToolHandlersContext): void {
   server.registerTool(
     "get_diagnostics",
     {
-      description:
-        "Return workspace TypeScript/JavaScript diagnostics (syntactic & semantic errors/warnings) via the built-in TS language service.",
+      description: "TypeScript/JavaScript errors and warnings.",
       inputSchema: {
         file: z.string().optional().describe("Optional workspace-relative file filter"),
         errorsOnly: z.boolean().optional(),
@@ -346,8 +272,7 @@ function registerRunTests(server: McpServer, ctx: ToolHandlersContext): void {
   server.registerTool(
     "run_tests",
     {
-      description:
-        "Run project tests using detected package manager (npm/pnpm/yarn/bun, pytest, go test, cargo test, Maven/Gradle).",
+      description: "Run the project's tests (npm/pnpm/yarn/bun, pytest, go, cargo, Maven/Gradle auto-detected).",
       inputSchema: {
         command: z.string().optional(),
         test: z.string().optional().describe("npm/yarn script name when auto-detecting Node projects"),
@@ -379,7 +304,7 @@ function registerListLocalServers(server: McpServer, ctx: ToolHandlersContext): 
   server.registerTool(
     "list_local_servers",
     {
-      description: "List listening ports detected from managed dev processes.",
+      description: "Ports opened by managed processes.",
       inputSchema: {},
     },
     async () =>
@@ -393,7 +318,7 @@ function registerHttpRequest(server: McpServer, ctx: ToolHandlersContext): void 
   server.registerTool(
     "http_request",
     {
-      description: "Send an HTTP request to localhost only (dev servers). Response size is bounded.",
+      description: "HTTP request to localhost only (bounded response).",
       inputSchema: {
         method: z.string(),
         url: z.string(),
@@ -430,8 +355,7 @@ function registerGetEnvironment(server: McpServer, ctx: ToolHandlersContext): vo
   server.registerTool(
     "get_environment",
     {
-      description:
-        "Safe development environment metadata (OS, runtimes, workspace). Does not expose environment variable values or secrets.",
+      description: "OS, runtimes and tool versions (never env values).",
       inputSchema: {},
     },
     async () =>
@@ -445,10 +369,10 @@ function registerGitReadTools(server: McpServer, ctx: ToolHandlersContext): void
   server.registerTool(
     "git_log",
     {
-      description: "Read-only git log (oneline, bounded; supports optional nested repo path).",
+      description: "Recent commits, one line each. path selects a nested repo.",
       inputSchema: {
         maxCount: z.number().int().positive().optional(),
-        path: z.string().optional().describe("Optional workspace-relative folder/file path for nested git repos"),
+        path: z.string().optional().describe("Nested repo folder"),
       },
     },
     async ({ maxCount, path: scope }) =>
@@ -458,12 +382,12 @@ function registerGitReadTools(server: McpServer, ctx: ToolHandlersContext): void
   server.registerTool(
     "git_show",
     {
-      description: "Read-only git show for a revision (defaults to HEAD). Supports statOnly and optional nested repo path.",
+      description: "Show a commit (default HEAD). statOnly for a summary.",
       inputSchema: {
         revision: z.string().optional(),
         statOnly: z.boolean().optional(),
         maxBytes: z.number().int().positive().optional(),
-        path: z.string().optional().describe("Optional workspace-relative folder/file path for nested git repos"),
+        path: z.string().optional().describe("Nested repo folder"),
       },
     },
     async ({ revision, statOnly, maxBytes, path: scope }) =>
@@ -475,7 +399,7 @@ function registerGitReadTools(server: McpServer, ctx: ToolHandlersContext): void
   server.registerTool(
     "git_staged_diff",
     {
-      description: "Read-only diff of staged changes. Supports statOnly.",
+      description: "Staged diff. statOnly for a summary.",
       inputSchema: {
         path: z.string().optional(),
         statOnly: z.boolean().optional(),
@@ -503,7 +427,7 @@ function registerWorkspaceIntelligence(server: McpServer, ctx: ToolHandlersConte
   server.registerTool(
     "get_workspace_info",
     {
-      description: "Workspace metadata: folders, detected project type, git branch summary.",
+      description: "Workspace folders, project type and git branch.",
       inputSchema: {},
     },
     async () =>
@@ -534,7 +458,7 @@ function registerWorkspaceIntelligence(server: McpServer, ctx: ToolHandlersConte
   server.registerTool(
     "get_active_editor",
     {
-      description: "Active file metadata from IDE host or AI_BRIDGE_ACTIVE_FILE.",
+      description: "The file open in the IDE, if any.",
       inputSchema: {},
     },
     async () =>

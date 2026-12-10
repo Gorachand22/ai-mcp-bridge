@@ -12,8 +12,7 @@ export function registerDiscoveryTools(server: McpServer, ctx: ToolHandlersConte
   server.registerTool(
     "discover_local_mcps",
     {
-      description:
-        "Discover configured local downstream MCP servers (e.g. browser, reverse-engineering, database, or custom tools), their live connection status, and tool counts.",
+      description: "List extra MCP servers connected through the Local MCP Hub, with status and tool counts.",
       inputSchema: {},
     },
     async () =>
@@ -36,10 +35,9 @@ export function registerDiscoveryTools(server: McpServer, ctx: ToolHandlersConte
   server.registerTool(
     "list_local_mcp_tools",
     {
-      description:
-        "List or search tools available on a connected downstream MCP server. Pass namesOnly: true to list up to 500 names in 1 call, or toolName to fetch full inputSchema.",
+      description: "List a Hub server's tools: namesOnly: true for names, query to filter, toolName for one full inputSchema.",
       inputSchema: {
-        server: z.string().describe("Downstream MCP server name from discover_local_mcps"),
+        server: z.string().describe("Hub server name"),
         query: z.string().optional().describe("Optional keyword filter across tool names and descriptions"),
         toolName: z.string().optional().describe("Optional exact tool name to fetch full inputSchema"),
         namesOnly: z.boolean().optional().describe("Return tool names only (up to 500 in 1 call; huge token/round-trip saver)"),
@@ -70,8 +68,7 @@ export function registerDiscoveryTools(server: McpServer, ctx: ToolHandlersConte
   server.registerTool(
     "call_local_mcp_tool",
     {
-      description:
-        "Execute a tool on a connected downstream local MCP server (use discover_local_mcps and list_local_mcp_tools first to inspect name and schema).",
+      description: "Call a tool on a Hub server (get its schema with list_local_mcp_tools first).",
       inputSchema: {
         server: z.string().describe("Downstream MCP server name"),
         tool: z.string().describe("Exact tool name on that downstream server"),

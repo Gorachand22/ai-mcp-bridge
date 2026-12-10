@@ -85,18 +85,16 @@ export function registerAgentTools(server: McpServer, ctx: ToolHandlersContext):
   server.registerTool(
     "wait_for",
     {
-      description:
-        "Wait (server-side, no tokens used) until a condition is true or `seconds` pass, then report. Use this instead of ending your turn while a build, test, " +
-        "server or download runs: you will NOT be woken up later, so keep looping wait_for → inspect → wait_for in the same turn until the work is done. " +
-        "Conditions: processId (exit, or `pattern` regex in new output), port (local TCP port accepts connections), url (localhost URL answers < 500), " +
-        "path (workspace file exists). With no condition it is a plain sleep.",
+      description: "Wait server-side (no tokens) up to `seconds` until processId exits or prints `pattern`, a port opens, a localhost url answers, or path exists; no condition = sleep. You are never woken up later, so loop wait_for until the job is done instead of ending your turn.",
       inputSchema: {
-        seconds: z.number().min(1).max(MAX_WAIT_SECONDS).optional().describe(`Max time to wait in this call (default 30, max ${MAX_WAIT_SECONDS})`),
-        processId: z.string().optional().describe("Managed process from start_process / run_command background"),
-        pattern: z.string().max(500).optional().describe("Regex to look for in the process's new stdout/stderr"),
-        port: z.number().int().min(1).max(65535).optional().describe("Wait until 127.0.0.1:<port> accepts TCP connections"),
-        url: z.string().optional().describe("Wait until this localhost URL responds with status < 500"),
-        path: z.string().optional().describe("Wait until this workspace-relative file exists"),
+        seconds: z.number().min(1).max(MAX_WAIT_SECONDS).optional().describe(`Default 30, max ${MAX_WAIT_SECONDS}`),
+        processId: z.string().optional().describe("From start_process"),
+        pattern: z.string().max(500).optional().describe("Regex to find in the output"),
+        sinceStdout: z.number().int().nonnegative().optional().describe("stdoutCursor from the last result: only newer output"),
+        sinceStderr: z.number().int().nonnegative().optional().describe("stderrCursor from the last result"),
+        port: z.number().int().min(1).max(65535).optional().describe("Local TCP port"),
+        url: z.string().optional().describe("Localhost URL (status < 500)"),
+        path: z.string().optional().describe("File that should appear"),
       },
     },
     async (args, extra: ProgressExtra) =>
@@ -117,8 +115,10 @@ export function registerAgentTools(server: McpServer, ctx: ToolHandlersContext):
         let cursors: { out: number; err: number } | undefined;
         if (args.processId) {
           try {
-            const first = procs.readOutput(args.processId, 1, 1);
-            cursors = { out: first.stdoutCursor, err: first.stderrCursor };
+            procs.readOutput(args.processId, 1, 1);
+            // Default: look at everything the process printed so far, so a "ready" line printed
+            // before this call still matches. Loops pass back the cursors to see only new output.
+            cursors = { out: args.sinceStdout ?? 0, err: args.sinceStderr ?? 0 };
           } catch {
             throw new BridgeError("PROCESS_NOT_FOUND", `No managed process ${args.processId}. Use list_processes.`);
           }
@@ -140,7 +140,7 @@ export function registerAgentTools(server: McpServer, ctx: ToolHandlersContext):
                   status: slice.status,
                   exitCode: slice.exitCode,
                   patternMatched: regex ? matched : undefined,
-                  newOutputTail: tailLines(fresh, 40),
+                  outputTail: tailLines(fresh, 40),
                   stdoutCursor: slice.stdoutCursor,
                   stderrCursor: slice.stderrCursor,
                 },
@@ -194,9 +194,7 @@ export function registerAgentTools(server: McpServer, ctx: ToolHandlersContext):
   server.registerTool(
     "bridge_health",
     {
-      description:
-        "Self-check of this bridge: version, permission mode and what it means for you, workspace and git, toolchain (node, git, python, ffmpeg), " +
-        "Local MCP Hub servers, limits, undo history and running processes. Call it first in a new chat or when something behaves unexpectedly.",
+      description: "Self-check: version, permission mode, toolchain, Hub servers, limits, processes. Call it first in a new chat.",
       inputSchema: {},
     },
     async () =>

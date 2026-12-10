@@ -175,20 +175,17 @@ export function registerMediaTools(server: McpServer, ctx: ToolHandlersContext):
   server.registerTool(
     "read_image",
     {
-      description:
-        "Look at images. Pass path for one, or paths (up to 8) to compare several in one call. Large or exotic images (" +
-        Object.keys(IMAGE_MIME).join(" ") +
-        ") are automatically downscaled/converted so the model can accept them.",
+      description: "View images: path, or paths (up to 8) to compare. Large or unusual formats are downscaled/converted.",
       inputSchema: {
-        path: z.string().optional().describe("Workspace-relative image path"),
-        paths: z.array(z.string()).min(1).max(8).optional().describe("Several images to view together (compare, before/after)"),
+        path: z.string().optional(),
+        paths: z.array(z.string()).min(1).max(8).optional().describe("Up to 8 images"),
         maxDimension: z
           .number()
           .int()
           .min(256)
           .max(4096)
           .optional()
-          .describe("Longest side in pixels after downscaling (default 1568; lower it when sending many images)"),
+          .describe("Longest side px (default 1568)"),
       },
     },
     async ({ path: one, paths, maxDimension }) =>
@@ -231,12 +228,9 @@ export function registerMediaTools(server: McpServer, ctx: ToolHandlersContext):
   server.registerTool(
     "read_audio",
     {
-      description:
-        "Listen to audio of any length/size. Small files are sent as-is; otherwise the bridge re-encodes to compact mono speech MP3 that fits maxBytes " +
-        "(~4 KB/s, so 8 MB ≈ 33 min) and tells you the next window to read. mode='metadata' for stats only; includeWaveform adds a waveform image " +
-        "(useful when your client cannot play audio blocks). Also works on the audio track of video files.",
+      description: "Listen to audio (or a video's soundtrack) of any length. Long files come as compact speech windows: follow next.startSeconds. mode=metadata for stats; includeWaveform adds an image.",
       inputSchema: {
-        path: z.string().describe("Workspace-relative audio (or video) file path"),
+        path: z.string(),
         mode: z.enum(["audio", "metadata"]).optional().describe("audio (default) or metadata"),
         startSeconds: z.number().nonnegative().optional(),
         durationSeconds: z.number().positive().max(4 * 3600).optional(),
@@ -311,15 +305,9 @@ export function registerMediaTools(server: McpServer, ctx: ToolHandlersContext):
   server.registerTool(
     "read_video",
     {
-      description:
-        "Watch a video of any size (GB files are fine: ffmpeg seeks, nothing is uploaded whole). Modes: " +
-        "'overview' (default) = ONE contact-sheet image of evenly spaced frames, cheapest way to see the whole video; " +
-        "'keyframes' = individual larger frames from a time window; " +
-        "'clip' = re-encoded small MP4 of a window that fits maxBytes (for clients that accept video files); " +
-        "'audio' = the soundtrack as compact speech audio; 'metadata' = stats only. " +
-        "Start with overview, then zoom into interesting windows using startSeconds/durationSeconds from the returned plan.",
+      description: "Watch video of any size. overview (default): one contact sheet of the whole video. Then keyframes or clip (MP4 within maxBytes) for a window from plan.zoomWindows; also audio, metadata.",
       inputSchema: {
-        path: z.string().describe("Workspace-relative video file path"),
+        path: z.string(),
         mode: z.enum(["overview", "keyframes", "clip", "audio", "metadata", "blob"]).optional().describe("Default overview. 'blob' = alias of clip"),
         startSeconds: z.number().nonnegative().optional().describe("Window start (default 0)"),
         durationSeconds: z.number().positive().max(4 * 3600).optional().describe("Window length (default: to the end)"),

@@ -8,8 +8,7 @@ export function registerContextTools(server: McpServer, ctx: ToolHandlersContext
   server.registerTool(
     "get_project_context",
     {
-      description:
-        "Retrieve shared project context (summary, tasks, architectural decisions, known issues) across AI clients.",
+      description: "Read saved project notes: summary, objective, tasks, decisions, known issues.",
       inputSchema: {},
     },
     async () =>
@@ -22,8 +21,7 @@ export function registerContextTools(server: McpServer, ctx: ToolHandlersContext
   server.registerTool(
     "update_project_context",
     {
-      description:
-        "Update shared project context so future AI clients/sessions can continue seamlessly.",
+      description: "Save project notes so later chats can continue.",
       inputSchema: {
         projectSummary: z.string().optional(),
         currentObjective: z.string().optional(),
@@ -45,10 +43,10 @@ export function registerContextTools(server: McpServer, ctx: ToolHandlersContext
   server.registerTool(
     "add_project_decision",
     {
-      description: "Append an architectural decision entry to the persistent project context.",
+      description: "Record an architecture decision in the project notes.",
       inputSchema: {
-        title: z.string().min(1).describe("Decision title"),
-        reason: z.string().optional().describe("Rationale behind the decision"),
+        title: z.string().min(1),
+        reason: z.string().optional(),
       },
     },
     async ({ title, reason }) =>
@@ -64,8 +62,7 @@ export function registerContextTools(server: McpServer, ctx: ToolHandlersContext
   server.registerTool(
     "manage_tasks",
     {
-      description:
-        "Manage persistent task checklist items across sessions (list, add, update, remove, clear_done).",
+      description: "Persistent task checklist: list, add, update, remove, clear_done.",
       inputSchema: {
         action: z.enum(["list", "add", "update", "remove", "clear_done"]),
         id: z.string().optional().describe("Task id (for update/remove)"),

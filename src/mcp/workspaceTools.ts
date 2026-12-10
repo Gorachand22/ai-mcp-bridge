@@ -26,12 +26,11 @@ export function registerWorkspaceReadTools(server: McpServer, ctx: ToolHandlersC
   server.registerTool(
     "list_dir",
     {
-      description:
-        "List workspace directory contents (type, byte size, child count) with automatic ignore filtering. Use before glob_files/read_file to orient quickly.",
+      description: "List a directory (type, size, child count). node_modules, .git etc. are skipped.",
       inputSchema: {
         path: z.string().optional().describe("Workspace-relative directory path (default '.')"),
-        depth: z.number().int().min(1).max(4).optional().describe("Traversal depth 1-4 (default 1)"),
-        includeHidden: z.boolean().optional().describe("Include dot-files/folders (default false)"),
+        depth: z.number().int().min(1).max(4).optional().describe("1-4 (default 1)"),
+        includeHidden: z.boolean().optional().describe("Include dotfiles"),
         maxEntries: z.number().int().positive().max(500).optional().describe("Max entries (default 200)"),
       },
     },
@@ -64,12 +63,11 @@ export function registerWorkspaceReadTools(server: McpServer, ctx: ToolHandlersC
   server.registerTool(
     "read_file",
     {
-      description:
-        "Read a workspace file with line numbers. Defaults to a token-safe 400-line / 32KB window when offset/limit are omitted; pass offset & limit for targeted slices.",
+      description: "Read a file with line numbers. Default window: 400 lines / 32KB; use offset/limit for slices.",
       inputSchema: {
-        path: z.string().describe("Workspace-relative file path"),
-        offset: z.number().int().positive().optional().describe("1-based start line number (default 1)"),
-        limit: z.number().int().positive().optional().describe("Max lines to return (default 400)"),
+        path: z.string(),
+        offset: z.number().int().positive().optional().describe("Default 1"),
+        limit: z.number().int().positive().optional().describe("Default 400"),
       },
     },
     async ({ path: filePath, offset, limit }) => {
@@ -83,13 +81,12 @@ export function registerWorkspaceReadTools(server: McpServer, ctx: ToolHandlersC
   server.registerTool(
     "read_files",
     {
-      description:
-        "Batch read up to 10 workspace file slices in a single call to minimize round-trips. Total response is bounded to 64KB.",
+      description: "Read up to 10 file slices in one call (64KB total).",
       inputSchema: {
         files: z
           .array(
             z.object({
-              path: z.string().describe("Workspace-relative file path"),
+              path: z.string(),
               offset: z.number().int().positive().optional(),
               limit: z.number().int().positive().optional(),
             })
@@ -131,13 +128,12 @@ export function registerWorkspaceReadTools(server: McpServer, ctx: ToolHandlersC
   server.registerTool(
     "glob_files",
     {
-      description:
-        "Find workspace files matching a glob pattern (e.g. 'src/**/*.ts'), sorted by most recently modified.",
+      description: "Find files by glob (e.g. 'src/**/*.ts'), newest first.",
       inputSchema: {
-        pattern: z.string().describe("Glob pattern (e.g. '**/*.ts', 'src/**/*.{ts,tsx}')"),
-        path: z.string().optional().describe("Optional workspace-relative directory scope"),
-        exclude: z.string().optional().describe("Optional glob pattern to exclude"),
-        maxResults: z.number().int().positive().optional().describe("Maximum files to return (default 200)"),
+        pattern: z.string().describe("e.g. src/**/*.ts"),
+        path: z.string().optional().describe("Scope"),
+        exclude: z.string().optional().describe("Glob to exclude"),
+        maxResults: z.number().int().positive().optional().describe("Default 200"),
       },
     },
     async ({ pattern, path: scopePath, exclude, maxResults }) => {
@@ -173,18 +169,17 @@ export function registerWorkspaceReadTools(server: McpServer, ctx: ToolHandlersC
   server.registerTool(
     "search_file",
     {
-      description:
-        "Search workspace files (literal or regex). Supports filesOnly (token-saver), contextLines, include/exclude globs, and line truncation.",
+      description: "Search file contents (text or regex). filesOnly: true lists matching files only (cheapest).",
       inputSchema: {
-        query: z.string().describe("Text or regex pattern to search for"),
-        path: z.string().optional().describe("Optional workspace-relative file or directory scope"),
-        isRegex: z.boolean().optional().describe("Treat query as a regular expression"),
-        caseSensitive: z.boolean().optional().describe("Case-sensitive match (default true)"),
-        include: z.string().optional().describe("Optional glob filter (e.g. '*.ts', 'src/**/*.tsx')"),
-        exclude: z.string().optional().describe("Optional glob pattern to exclude"),
-        filesOnly: z.boolean().optional().describe("Return only matching file paths and match counts"),
-        contextLines: z.number().int().min(0).max(5).optional().describe("Lines of context before/after match"),
-        maxResults: z.number().int().positive().optional().describe("Maximum matches to return (default 200)"),
+        query: z.string().describe("Text or regex"),
+        path: z.string().optional().describe("Scope"),
+        isRegex: z.boolean().optional().describe("Regex"),
+        caseSensitive: z.boolean().optional().describe("Default true"),
+        include: z.string().optional().describe("Glob filter"),
+        exclude: z.string().optional().describe("Glob to exclude"),
+        filesOnly: z.boolean().optional().describe("Only file paths + counts"),
+        contextLines: z.number().int().min(0).max(5).optional().describe("Context lines"),
+        maxResults: z.number().int().positive().optional().describe("Default 200"),
       },
     },
     async ({
@@ -267,10 +262,9 @@ export function registerWorkspaceReadTools(server: McpServer, ctx: ToolHandlersC
   server.registerTool(
     "file_outline",
     {
-      description:
-        "Inspect functions, classes, methods, and headings with line ranges in a file (TS/JS AST + Python/Go/Rust/Java/C/Markdown/JSON support) without reading the entire file.",
+      description: "Outline functions/classes/headings with line ranges without reading the file (TS/JS, Python, Go, Rust, Java, C, Markdown, JSON).",
       inputSchema: {
-        path: z.string().describe("Workspace-relative file path"),
+        path: z.string(),
       },
     },
     async ({ path: filePath }) => {
@@ -291,12 +285,11 @@ export function registerWorkspaceReadTools(server: McpServer, ctx: ToolHandlersC
   server.registerTool(
     "read_symbol",
     {
-      description:
-        "Read only the exact source code lines of a named symbol (function, class, method, heading) in a file.",
+      description: "Read only the source of a named symbol in a file.",
       inputSchema: {
-        path: z.string().describe("Workspace-relative file path"),
-        symbol: z.string().describe("Symbol name (e.g. 'addNumbers', 'ContextEngine', 'updateContext')"),
-        maxLines: z.number().int().positive().max(500).optional().describe("Max lines per symbol match (default 250)"),
+        path: z.string(),
+        symbol: z.string().describe("Symbol name"),
+        maxLines: z.number().int().positive().max(500).optional().describe("Default 250"),
       },
     },
     async ({ path: filePath, symbol, maxLines }) => {
