@@ -160,6 +160,7 @@ Hub entries support two extras:
 - `--context ide` hides Serena's file and shell tools, which the bridge already provides.
 - `--agent-interface tools` exposes one MCP tool per operation instead of a Python REPL.
 - The first start downloads dependencies and language servers and can take a few minutes.
+- On first start Serena detects the project's main language and saves it to `.serena/project.yml` in your project. For mixed projects (for example Python + TypeScript), list every language under `language_servers` there and press **Refresh** in the Hub. Otherwise Serena reports files in the other languages as "ignored".
 
 Serena is GPL-3.0 and runs as its own process; it is not bundled with or part of this project.
 

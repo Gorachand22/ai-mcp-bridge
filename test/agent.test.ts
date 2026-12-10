@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs/promises";
 import * as http from "node:http";
 import * as path from "node:path";
+import { spawnSync } from "node:child_process";
 import { startBridge } from "./helpers.js";
 
 test("annotations, wait_for (process/port/url/sleep) and bridge_health", async () => {
@@ -54,7 +55,8 @@ test("annotations, wait_for (process/port/url/sleep) and bridge_health", async (
     assert.equal(health.permissionMode, "turbo");
     assert.ok(health.whatThisMeansForYou);
     assert.ok(typeof health.toolchain.ffmpeg === "boolean");
-    if (health.toolchain.python) assert.ok(!/windowsapps|pymanager/i.test(health.toolchain.python));
+    if (health.toolchain.python) assert.ok(!/windowsapps/i.test(health.toolchain.python));
+    if (spawnSync("python", ["--version"]).status === 0) assert.match(health.toolchain.python ?? "", /Python [0-9]/, "python is reported when installed");
   } finally {
     await b.close();
   }

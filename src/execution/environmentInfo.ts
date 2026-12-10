@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import type { WorkspaceManager } from "../security/workspaceManager.js";
 import { detectProject } from "./testRunner.js";
 
@@ -112,30 +112,50 @@ export interface PythonInfo {
 
 /**
  * Finds a real Python interpreter without side effects. On Windows, `python` may resolve to
- * the Microsoft Store alias (WindowsApps) or the Python Install Manager shim (PyManager), which can
- * start installing Python into the current directory. Those aliases are skipped.
+ * the Microsoft Store alias (WindowsApps), which opens the Store instead of running Python; it is
+ * skipped. The Python Install Manager shim (PyManager) is used only when no real install answers.
  */
 export async function detectPython(): Promise<PythonInfo | null> {
   if (process.platform !== "win32") {
-    const version = await runVersionCommand("python3 --version || python --version");
-    return version ? { path: "python3", version } : null;
+    for (const exe of ["python3", "python"]) {
+      const version = await execVersion(exe);
+      if (version) return { path: exe, version };
+    }
+    return null;
   }
   const where = await runVersionCommand("where python");
-  const candidates = (where ?? "")
+  const all = (where ?? "")
     .split(/\r?\n/)
     .map((l) => l.trim())
-    .filter((l) => l.toLowerCase().endsWith("python.exe") && !isLauncherShim(l));
-  for (const candidate of candidates) {
-    const version = await runVersionCommand(`"${candidate}" --version`);
+    .filter((l) => l.toLowerCase().endsWith("python.exe") && !isStoreAlias(l));
+  // Real installs first; the Python Install Manager shim (PyManager) last, since it can
+  // download a runtime when none is installed.
+  const ordered = [...all.filter((l) => !isPyManager(l)), ...all.filter(isPyManager)];
+  for (const candidate of ordered) {
+    const version = await execVersion(candidate);
     if (version) return { path: candidate, version };
   }
   return null;
 }
 
-/** Store aliases and the Python Install Manager shim install/update Python when invoked. */
-function isLauncherShim(p: string): boolean {
-  const lower = p.toLowerCase();
-  return lower.includes("\\windowsapps\\") || lower.includes("\\pymanager\\");
+/** The Microsoft Store alias opens the Store / installs Python instead of running it. */
+function isStoreAlias(p: string): boolean {
+  return p.toLowerCase().includes("\\windowsapps\\");
+}
+
+function isPyManager(p: string): boolean {
+  return p.toLowerCase().includes("\\pymanager\\");
+}
+
+/** Runs `<exe> --version` directly (no shell, so paths with spaces or quotes are safe). */
+function execVersion(exe: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    execFile(exe, ["--version"], { timeout: 5000, windowsHide: true }, (err, stdout, stderr) => {
+      if (err) return resolve(null);
+      const out = `${stdout}${stderr}`.trim();
+      resolve(out || null);
+    });
+  });
 }
 
 async function checkDocker(): Promise<boolean> {
