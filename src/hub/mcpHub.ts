@@ -406,14 +406,9 @@ export class McpHubManager extends EventEmitter {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
       throw new Error("Config must be a JSON object.");
     }
-    const obj = parsed as Record<string, unknown>;
-    const serversRaw =
-      obj.mcpServers && typeof obj.mcpServers === "object" && !Array.isArray(obj.mcpServers)
-        ? (obj.mcpServers as Record<string, DownstreamServerConfig>)
-        : undefined;
-
+    const serversRaw = collectServerEntries(parsed as Record<string, unknown>);
     if (!serversRaw) {
-      throw new Error('Config must contain an "mcpServers" object.');
+      throw new Error('Config must contain an "mcpServers" object, e.g. {"mcpServers": {"name": {"command": "npx", "args": [...]}}}.');
     }
 
     const normalized: McpHubConfigFile = { mcpServers: {} };
@@ -663,4 +658,35 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
       }
     );
   });
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === "object" && !Array.isArray(v);
+}
+
+function looksLikeServer(v: unknown): v is DownstreamServerConfig {
+  return isPlainObject(v) && (typeof v.command === "string" || typeof v.url === "string" || typeof v.serverUrl === "string");
+}
+
+/**
+ * Accepts the shapes people actually paste: Claude Desktop / Cursor (`mcpServers`), VS Code
+ * (`servers`), a server block that slipped outside `mcpServers`, or a bare `{name: {...}}` map.
+ * Explicit `mcpServers` entries win on name clashes.
+ */
+export function collectServerEntries(obj: Record<string, unknown>): Record<string, DownstreamServerConfig> | undefined {
+  const out: Record<string, DownstreamServerConfig> = {};
+  let found = false;
+  for (const [key, value] of Object.entries(obj)) {
+    if ((key === "mcpServers" || key === "servers") && isPlainObject(value)) {
+      found = true;
+      continue;
+    }
+    if (looksLikeServer(value)) {
+      out[key] = value;
+      found = true;
+    }
+  }
+  if (isPlainObject(obj.servers)) Object.assign(out, obj.servers);
+  if (isPlainObject(obj.mcpServers)) Object.assign(out, obj.mcpServers);
+  return found ? out : undefined;
 }

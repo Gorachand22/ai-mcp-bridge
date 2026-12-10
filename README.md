@@ -8,13 +8,14 @@
 
 A secure, local MCP server that gives web AI chats the same workspace powers as Claude Code or Codex: read, search, surgically edit, run commands, test, use git, see images and video, and plug in more MCP servers on demand.
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![License: PolyForm Strict](https://img.shields.io/badge/License-PolyForm%20Strict%201.0.0-orange.svg)](LICENSE)
+[![Download VSIX](https://img.shields.io/badge/Download-VSIX-2ea44f?logo=github)](../../releases/latest)
 [![MCP](https://img.shields.io/badge/Model%20Context%20Protocol-server-6E56CF)](https://modelcontextprotocol.io)
 [![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-339933?logo=node.js&logoColor=white)](https://nodejs.org)
 [![VS Code / Antigravity](https://img.shields.io/badge/VS%20Code%20%7C%20Antigravity-extension-007ACC?logo=visualstudiocode&logoColor=white)](#quick-start)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
-[Quick start](#quick-start) · [Connect your AI](#connect-your-ai) · [Tools](#tools) · [Recommended add-ons](#recommended-add-ons-local-mcp-hub) · [Security](#security) · [FAQ](#faq)
+[Download](#download) · [Quick start](#quick-start) · [Connect your AI](#connect-your-ai) · [Tools](#tools) · [Recommended add-ons](#recommended-add-ons-local-mcp-hub) · [Security](#security) · [FAQ](#faq)
 
 </div>
 
@@ -42,9 +43,23 @@ The server only ever listens on `127.0.0.1`. Remote access goes through a tunnel
 - **Project memory.** Context, decisions and task checklists persist across chats.
 - **Two ways to run:** a VS Code / Antigravity extension with a Control Center UI, or a standalone CLI (HTTP or stdio).
 
+## Download
+
+**[⬇ Download the latest `.vsix` from Releases](../../releases/latest)**: no build tools needed.
+
+Works in VS Code, Antigravity, Cursor, Windsurf and other VS Code-based editors. Optional extras: [ffmpeg](https://ffmpeg.org/download.html) for large images, audio and video, and [uv](https://docs.astral.sh/uv/getting-started/installation/) for Python-based add-ons such as Serena.
+
 ## Quick start
 
-**Requirements:** Node.js 20+, VS Code or Antigravity. Optional: [ffmpeg](https://ffmpeg.org/download.html) for large media, [uv](https://docs.astral.sh/uv/) for Python-based add-ons such as Serena.
+1. **Install:** in your editor open the Extensions view → `…` menu → **Install from VSIX…** → pick the downloaded file.
+2. **Open your project folder** (File → Open Folder). The bridge only ever sees folders you open.
+3. **Open the Control Center:** click the AI MCP Bridge icon in the activity bar. The server starts automatically and shows your local URL and token.
+4. **Connect an AI** (next section) and ask it to run `bridge_health`.
+
+<details>
+<summary>Build from source instead</summary>
+
+Requires Node.js 20+.
 
 ```bash
 git clone <this repository>
@@ -53,35 +68,27 @@ npm install
 npm run ext:package        # creates extension/ai-mcp-bridge-<version>.vsix
 ```
 
-1. Install the `.vsix` (Extensions view → `…` → *Install from VSIX*).
-2. Open your project folder.
-3. Open **AI MCP Bridge → Control Center** in the activity bar. The server starts automatically.
+</details>
 
 ## Connect your AI
 
 ### ChatGPT, Claude.ai and other web apps (remote)
 
-Web apps need a public **https** URL. Expose the local port with a tunnel you control. Example with [FRP](https://github.com/fatedier/frp):
+Web apps run in the cloud and need a public **https** address that reaches the bridge on your PC. That's what a **tunnel** does. Pick one; the [remote access guide](docs/remote-access.md) has step-by-step instructions for each, written for non-developers too.
 
-```toml
-# frpc.toml (client on your PC)
-serverAddr = "<your VPS IP>"
-serverPort = 7000
-auth.method = "token"
-auth.token = "<frp token>"        # must match frps; never commit it
+| Tunnel | Cost | Stable address | Setup |
+| --- | --- | --- | --- |
+| Cloudflare Quick Tunnel | Free, no account | No | `cloudflared tunnel --url http://127.0.0.1:37190` |
+| ngrok | Free plan | Yes | `ngrok http 37190 --url=https://<you>.ngrok-free.app` |
+| Tailscale Funnel | Free | Yes | `tailscale funnel 37190` |
+| Cloudflare named tunnel | Free + your domain | Yes | [guide](docs/remote-access.md#option-4-cloudflare-named-tunnel-your-own-domain) |
+| FRP on your own VPS | Free (Oracle Always Free + DuckDNS) | Yes | [guide](docs/remote-access.md#option-5-frp-on-your-own-server-full-control) |
 
-[[proxies]]
-name = "ai-mcp"
-type = "http"
-localPort = 37190
-customDomains = ["mcp.example.com"]
-```
+Then:
 
-Put TLS in front of `frps`, for example with Coolify or Traefik. Cloudflare Tunnel, Tailscale Funnel and ngrok work too.
-
-1. Save the public URL in the Control Center (for example `https://mcp.example.com`).
-2. In the AI app, add a custom connector with URL `https://mcp.example.com/mcp` and choose **OAuth**.
-3. Approve it on the consent page by pasting the token shown in the Control Center.
+1. Paste the public URL into **Public URL** in the Control Center.
+2. In the AI app, add a custom connector with `https://<your public URL>/mcp` and choose **OAuth**.
+3. Approve it on the consent page by pasting the token from the Control Center.
 
 ### Claude Code, Cursor, Codex and other local clients
 
@@ -154,7 +161,7 @@ Hub entries support two extras:
 - `--agent-interface tools` exposes one MCP tool per operation instead of a Python REPL.
 - The first start downloads dependencies and language servers and can take a few minutes.
 
-Serena is GPL-3.0 and runs as its own process; it is not bundled with this MIT project.
+Serena is GPL-3.0 and runs as its own process; it is not bundled with or part of this project.
 
 ### Chrome DevTools MCP: drive and inspect a browser
 
@@ -168,6 +175,27 @@ Serena is GPL-3.0 and runs as its own process; it is not bundled with this MIT p
 ```
 
 On Windows use `"command": "cmd.exe"` and put `"/c", "npx"` at the start of `args`. To attach to a Chrome you started with `--remote-debugging-port=9222`, add `"--browserUrl", "http://localhost:9222"`.
+
+### Pasting configs
+
+Paste the same JSON you'd use in Claude Desktop, Cursor or VS Code. The Hub accepts `{"mcpServers": {...}}`, VS Code's `{"servers": {...}}`, and even a server block that ended up outside `mcpServers` by mistake; it saves everything in the standard shape. A complete example:
+
+```json
+{
+  "mcpServers": {
+    "chrome-devtools": { "command": "npx", "args": ["-y", "chrome-devtools-mcp@latest"] },
+    "serena": {
+      "command": "uvx",
+      "args": ["-p", "3.13", "--from", "serena-agent", "serena", "start-mcp-server", "--context", "ide",
+               "--project", "${workspaceFolder}", "--agent-interface", "tools",
+               "--enable-web-dashboard", "false", "--open-web-dashboard", "false"],
+      "startupTimeoutSeconds": 300
+    }
+  }
+}
+```
+
+Don't add the bridge itself to its own Hub; such entries are skipped.
 
 Have a favourite MCP server that works well through the Hub? Open a pull request to add it here.
 
@@ -258,8 +286,10 @@ src/
   extension/   VS Code controller and Control Center webview
 ```
 
-Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
+Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Release notes are in [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
-[MIT](LICENSE). Add-ons you connect through the Hub keep their own licenses.
+Source-available under the [PolyForm Strict License 1.0.0](LICENSE): free for personal and other noncommercial use. Redistribution, modified versions and commercial use are not permitted without permission. Contributions are welcome under the terms in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+Add-ons you connect through the Hub are separate programs under their own licenses.

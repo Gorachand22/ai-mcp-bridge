@@ -94,3 +94,23 @@ test("Local MCP Hub expands ${workspaceFolder} and stays lazy (3 discovery tools
     await b.close();
   }
 });
+
+test("Hub accepts a server block pasted outside mcpServers and the VS Code 'servers' shape", async () => {
+  const b = await startBridge();
+  try {
+    const dummy = path.resolve("test/fixtures/dummyMcp.mjs");
+    const snap = await b.services.hub.saveConfigJson(
+      JSON.stringify({
+        mcpServers: { inside: { command: process.execPath, args: [dummy] } },
+        servers: { vscodeStyle: { command: process.execPath, args: [dummy] } },
+        outside: { command: process.execPath, args: [dummy] },
+      })
+    );
+    assert.deepEqual(snap.servers.map((s) => s.name).sort(), ["inside", "outside", "vscodeStyle"]);
+    const saved = JSON.parse(b.services.hub.getRawConfigJson());
+    assert.deepEqual(Object.keys(saved), ["mcpServers"], "saved config is normalized");
+    await assert.rejects(b.services.hub.saveConfigJson(JSON.stringify({ hello: 1 })), /mcpServers/);
+  } finally {
+    await b.close();
+  }
+});

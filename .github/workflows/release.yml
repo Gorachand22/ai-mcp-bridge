@@ -1,0 +1,65 @@
+name: Release
+
+# Push a tag like v1.2.0 (matching package.json "version") to build, test and publish
+# the .vsix on the GitHub Releases page. Optional secrets publish to Open VSX
+# (Antigravity, Cursor, Windsurf, VSCodium) and the VS Code Marketplace.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      OVSX_PAT: ${{ secrets.OVSX_PAT }}
+      VSCE_PAT: ${{ secrets.VSCE_PAT }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Check tag matches package version
+        shell: bash
+        run: |
+          v=$(node -p "require('./extension/package.json').version")
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME does not match extension version v$v"; exit 1; }
+
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+      - run: npm run ext:package
+
+      - name: Extract release notes
+        shell: bash
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          awk -v h="## [$v]" 'index($0, h) == 1 {f=1; next} /^## / && f {exit} f' CHANGELOG.md > release-notes.md
+          [ -s release-notes.md ] || echo "See CHANGELOG.md" > release-notes.md
+          {
+            echo ""
+            echo "### Install"
+            echo "Download **ai-mcp-bridge-$v.vsix** below, then in VS Code / Antigravity: Extensions → \`…\` → **Install from VSIX…**"
+            echo "Setup guide: [README](https://github.com/$GITHUB_REPOSITORY#quick-start) · Remote access: [docs/remote-access.md](https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/remote-access.md)"
+          } >> release-notes.md
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: AI MCP Bridge ${{ github.ref_name }}
+          body_path: release-notes.md
+          files: extension/*.vsix
+          fail_on_unmatched_files: true
+
+      - name: Publish to Open VSX
+        if: ${{ env.OVSX_PAT != '' }}
+        shell: bash
+        run: npx --yes ovsx publish extension/*.vsix -p "$OVSX_PAT"
+
+      - name: Publish to VS Code Marketplace
+        if: ${{ env.VSCE_PAT != '' }}
+        shell: bash
+        run: npx --yes @vscode/vsce publish --packagePath extension/*.vsix -p "$VSCE_PAT"

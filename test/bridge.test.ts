@@ -628,7 +628,7 @@ test("Dynamic McpHub + tool_discovery + live per-tool toggles + self-loop guard"
     assert.equal(afterBlock.body.result.tools.length, 60);
     assert.ok(!afterBlock.body.result.tools.some((t: any) => t.name === "delete_file"));
 
-    const dummyPath = path.resolve("D:/Original Extension/ai_mcp_bridge/test/fixtures/dummyMcp.mjs");
+    const dummyPath = path.resolve("test/fixtures/dummyMcp.mjs");
     const snap = await services.hub.saveConfigJson(
       JSON.stringify({
         mcpServers: {
@@ -723,7 +723,7 @@ test("Stdio transport responds cleanly on stdout without log pollution", async (
         sandbox.dataDir,
       ],
       {
-        cwd: "D:/Original Extension/ai_mcp_bridge",
+        cwd: process.cwd(),
         stdio: ["pipe", "pipe", "pipe"],
       }
     );

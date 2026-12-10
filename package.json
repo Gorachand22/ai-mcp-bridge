@@ -1,6 +1,6 @@
 {
   "name": "ai-mcp-bridge",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Use ChatGPT, Claude.ai, Gemini or any MCP client as a coding agent on your own computer: a secure local MCP server with editing, shell, git, LSP, media and a Local MCP Hub.",
   "type": "module",
   "main": "./dist/index.js",
@@ -46,7 +46,7 @@
     "oauth",
     "local-first"
   ],
-  "license": "MIT",
+  "license": "PolyForm-Strict-1.0.0",
   "engines": {
     "node": ">=20"
   }

@@ -2,12 +2,22 @@
 
 Thanks for helping. Bug reports, docs fixes, new Hub recipes and code are all welcome.
 
+## License of contributions
+
+AI MCP Bridge is source-available under the [PolyForm Strict License 1.0.0](LICENSE), not an open-source license. You may fork this repository on GitHub and change your fork **only** to prepare contributions back to this repository. Publishing, distributing or selling your fork or a modified version is not allowed.
+
+By opening a pull request you confirm that:
+
+1. the contribution is your own work, or you have the right to submit it;
+2. you grant the copyright holder a perpetual, worldwide, royalty-free, irrevocable license to use, modify, sublicense and distribute your contribution as part of this project, under this or any future license;
+3. you do not include code copied from other projects unless its license allows this (never GPL code such as Serena).
+
 ## Ground rules
 
 - Keep the built-in tool list small. A new tool needs a clear gap that existing tools or a Hub server can't fill. Prefer improving an existing tool.
 - No internet fetch or search tools: web AIs already have their own.
 - Security first: every path stays inside the workspace, risky actions go through the permission manager, and secrets never reach logs or tool output.
-- Never copy code from GPL projects (for example Serena) into this MIT codebase. Integrate them as downstream Hub servers.
+- Never copy code from other projects (especially GPL ones such as Serena) into this codebase. Integrate them as downstream Hub servers.
 
 ## Setup
 
@@ -41,3 +51,9 @@ Tested a downstream MCP server that works well through the Hub? Add a short sect
 ## Reporting security issues
 
 Please don't open public issues for vulnerabilities. See [SECURITY.md](SECURITY.md).
+
+## Releasing (maintainers)
+
+1. Bump `version` in `package.json`, `extension/package.json` and `src/version.ts`, and add a section to `CHANGELOG.md`.
+2. Commit, then tag and push: `git tag v1.2.0 && git push origin v1.2.0`.
+3. The **Release** workflow tests, builds and attaches `ai-mcp-bridge-<version>.vsix` to a GitHub Release with notes from the changelog. If the `OVSX_PAT` or `VSCE_PAT` repository secrets exist, it also publishes to Open VSX and the VS Code Marketplace.
