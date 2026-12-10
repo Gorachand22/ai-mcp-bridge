@@ -1,7 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { WorkspaceFilesystem } from "./filesystem.js";
-import { isSensitivePath, isSensitiveDirectoryPath, normalizeRelativePath } from "./security.js";
+import { isSensitivePath, isSensitiveDirectoryPath, normalizeRelativePath } from "../security/sensitivePathDetector.js";
 
 const DEFAULT_IGNORE_DIRS = new Set([
   "node_modules",

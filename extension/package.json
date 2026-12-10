@@ -2,7 +2,7 @@
   "name": "ai-mcp-bridge",
   "displayName": "AI MCP Bridge",
   "description": "Turn any web AI (ChatGPT, Claude, Gemini) into a local coding agent: a secure MCP server with workspace, editing, shell, git, LSP and media tools, OAuth for remote clients, approval prompts, and a Local MCP Hub.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "publisher": "ai-mcp-bridge",
   "license": "MIT",
   "icon": "assets/icon.png",

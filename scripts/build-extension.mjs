@@ -16,7 +16,8 @@ await build({
   target: "node20",
   external: ["vscode"],
   sourcemap: true,
-  minify: false,
+  minify: true,
+  keepNames: true,
   logLevel: "info",
 });
 

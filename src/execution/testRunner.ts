@@ -2,7 +2,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { CommandRunResult } from "./commandRunner.js";
 import { runShellCommand } from "./commandRunner.js";
-import type { ExecutionLimits } from "../config/executionLimitsDefaults.js";
+import type { ExecutionLimits } from "../config/limits.js";
 
 export type ProjectKind =
   | "node-npm"

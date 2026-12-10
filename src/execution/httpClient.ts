@@ -1,6 +1,6 @@
 import * as http from "node:http";
 import * as https from "node:https";
-import type { ExecutionLimits } from "../config/executionLimitsDefaults.js";
+import type { ExecutionLimits } from "../config/limits.js";
 import { redactSecrets, truncateUtf8 } from "./outputRedaction.js";
 
 const BLOCKED_HOSTS = new Set([

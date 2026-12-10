@@ -5,6 +5,8 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { AppServices } from "../core/appServices.js";
 import { registerMcpTools, runWithToolArgs, type ToolHandlersContext } from "./tools.js";
+import { AGENT_INSTRUCTIONS } from "./agentInstructions.js";
+import { SERVER_VERSION } from "../version.js";
 import { HttpBodyError, readJsonBody, sendJson, setCorsHeaders } from "../core/http.js";
 import type { Logger } from "../logger.js";
 import { PermissionManager } from "../security/permissionManager.js";
@@ -18,16 +20,6 @@ import {
 import { AuthenticationManager, extractAuthToken } from "../auth/authenticationManager.js";
 import { clientKey, FailureRateLimiter } from "../auth/rateLimiter.js";
 import { getRequestOrigin, McpOAuthHandler } from "../auth/oauthServer.js";
-
-const AGENT_INSTRUCTIONS =
-  "Token-efficient coding workflow: " +
-  "1) Orient with list_dir / get_workspace_info instead of scanning the full repo. " +
-  "2) Locate code with find_symbol (semantic name-path lookup), search_file (filesOnly: true first), or glob_files. " +
-  "3) Inspect structure with file_outline, read_symbol, or find_symbol(include_body: true) before reading full files; use find_referencing_symbols to trace callers; use read_file offset/limit or read_files for batch slices; use read_image, read_audio, and read_video for multimodal media inspection. " +
-  "4) Prefer replace_symbol_body, insert_after_symbol, insert_before_symbol, rename_symbol, or edit_file (atomic edits[] + expected_hash) over full write_file. " +
-  "5) Verify changes with get_diagnostics and run_tests; monitor long commands with read_process_output cursors or wait_for_process. " +
-  "6) Use load_skill -> get_skill when specialized domain workflows/skills apply; persist multi-step progress with manage_tasks and add_project_decision. " +
-  "7) If tool_discovery tools are enabled, use discover_local_mcps -> list_local_mcp_tools (pass namesOnly: true for large servers) -> call_local_mcp_tool (for browser screenshots/resizes, keep Chrome unminimized and select_page with bringToFront: true).";
 
 interface SessionEntry {
   server: McpServer;
@@ -72,7 +64,7 @@ export function createBridgeMcpServer(
   const server = new McpServer(
     {
       name: "ai-mcp-bridge",
-      version: "1.0.0",
+      version: SERVER_VERSION,
     },
     {
       instructions: AGENT_INSTRUCTIONS,

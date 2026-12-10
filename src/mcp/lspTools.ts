@@ -4,7 +4,7 @@ import { z } from "zod";
 import { BridgeError } from "../core/errors.js";
 import { isSensitivePath } from "../security/sensitivePathDetector.js";
 import { isSupportedTsFile, type LspLocationItem } from "../lsp/tsLanguageService.js";
-import { runTool, okJson, type ToolHandlersContext } from "./tools.js";
+import { runTool, okJson, type ToolHandlersContext } from "./toolRuntime.js";
 
 function toWorkspaceRelative(ctx: ToolHandlersContext, fsPath: string): string | undefined {
   for (const root of ctx.workspace.roots) {

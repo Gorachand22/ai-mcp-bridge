@@ -3,8 +3,8 @@ import * as path from "node:path";
 import { AuthenticationManager } from "../auth/authenticationManager.js";
 import { AuditEngine } from "../audit/auditEngine.js";
 import { ContextEngine } from "../context/contextEngine.js";
-import { loadBridgeLimits, type BridgeLimits } from "../config/limits.js";
-import { loadExecutionLimits, type ExecutionLimits } from "../config/executionLimits.js";
+import { loadBridgeLimits, loadExecutionLimits, type BridgeLimits, type ExecutionLimits } from "../config/limits.js";
+
 import { ProcessManager } from "../execution/processManager.js";
 import { SecurityEngine } from "../security/securityEngine.js";
 import { WorkspaceManager, type WorkspaceRootInput } from "../security/workspaceManager.js";

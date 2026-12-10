@@ -10,8 +10,8 @@ import { detectProject, resolveTestCommand, runTests } from "../execution/testRu
 import { resolveCommandCwd } from "../execution/workspaceCwd.js";
 import { isSensitivePath, normalizeRelativePath } from "../security/sensitivePathDetector.js";
 import { okCompactJson, okText } from "./response.js";
-import type { ToolHandlersContext } from "./tools.js";
-import { runTool } from "./tools.js";
+import type { ToolHandlersContext } from "./toolRuntime.js";
+import { runTool } from "./toolRuntime.js";
 
 export function registerExecutionTools(server: McpServer, ctx: ToolHandlersContext): void {
   registerRunCommand(server, ctx);

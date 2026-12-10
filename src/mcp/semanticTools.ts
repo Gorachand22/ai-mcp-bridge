@@ -9,8 +9,8 @@ import {
 } from "../semantic/symbolEngine.js";
 import type { EditHistoryStore } from "../workspace/editing.js";
 import { okCompactJson } from "./response.js";
-import type { ToolHandlersContext } from "./tools.js";
-import { runTool } from "./tools.js";
+import type { ToolHandlersContext } from "./toolRuntime.js";
+import { runTool } from "./toolRuntime.js";
 
 export function registerSemanticTools(
   server: McpServer,

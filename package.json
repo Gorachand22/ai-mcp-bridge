@@ -1,6 +1,6 @@
 {
   "name": "ai-mcp-bridge",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Independent, token-optimized MCP server and extension host: workspace exploration, surgical editing, git, process/command execution, tests, diagnostics, TS/JS LSP, and dynamic Local MCP Hub.",
   "type": "module",
   "main": "./dist/index.js",
@@ -8,7 +8,7 @@
     "ai-mcp-bridge": "./dist/index.js"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc",
     "typecheck": "tsc --noEmit",
     "start": "node ./dist/index.js",
     "dev": "tsx ./src/index.ts",

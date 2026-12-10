@@ -7,8 +7,8 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { BridgeError } from "../core/errors.js";
 import type { McpContentBlock } from "./response.js";
-import type { ToolHandlersContext } from "./tools.js";
-import { runTool, validateAuthorizedRead } from "./tools.js";
+import type { ToolHandlersContext } from "./toolRuntime.js";
+import { runTool, validateAuthorizedRead } from "./toolRuntime.js";
 
 const AUDIO_MIME_MAP: Record<string, string> = {
   ".mp3": "audio/mpeg",

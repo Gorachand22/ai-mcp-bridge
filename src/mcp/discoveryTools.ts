@@ -3,8 +3,8 @@ import { z } from "zod";
 import { BridgeError } from "../core/errors.js";
 import type { McpContentBlock } from "./response.js";
 import { okCompactJson } from "./response.js";
-import type { ToolHandlersContext } from "./tools.js";
-import { runTool } from "./tools.js";
+import type { ToolHandlersContext } from "./toolRuntime.js";
+import { runTool } from "./toolRuntime.js";
 
 export function registerDiscoveryTools(server: McpServer, ctx: ToolHandlersContext): void {
   const hub = () => ctx.services.hub;

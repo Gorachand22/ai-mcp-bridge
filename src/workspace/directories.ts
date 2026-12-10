@@ -1,7 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { WorkspaceFilesystem, WorkspacePathError } from "./filesystem.js";
-import { normalizeRelativePath } from "./security.js";
+import { normalizeRelativePath } from "../security/sensitivePathDetector.js";
 
 /** Ordered list of workspace-relative directories that do not exist yet (parents first). */
 export async function missingDirectoryChain(

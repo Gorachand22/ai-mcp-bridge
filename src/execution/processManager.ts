@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import type { ExecutionLimits } from "../config/executionLimitsDefaults.js";
+import type { ExecutionLimits } from "../config/limits.js";
 import { redactSecrets, truncateUtf8 } from "./outputRedaction.js";
 
 export type ManagedProcessStatus = "running" | "exited" | "stopped" | "failed";

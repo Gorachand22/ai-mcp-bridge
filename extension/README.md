@@ -1,7 +1,11 @@
-# AI MCP Bridge Extension
+# AI MCP Bridge
 
-Universal, token-optimized MCP server & dynamic Local MCP Hub inside VS Code / Antigravity IDE.
+Turn ChatGPT, Claude.ai, Gemini or any MCP client into a coding agent that works in the folder you have open.
 
-- **49 Built-in Agentic Tools:** `list_dir`, `read_file` (400-line/32KB window), `read_image`, `read_files`, `file_outline`, `read_symbol`, `edit_file` (atomic multi-edits + hash), `edit_lines`, `move_path`, `apply_patch`, `undo_edit`, `run_command`, `start_process`/`wait_for_process`/cursor logs, `run_tests`, `get_diagnostics`, TS/JS LSP, Git stage/commit/diff, and persistent tasks.
-- **Dynamic Local MCP Hub (`tool_discovery`):** Paste any `mcp_config.json` in the Hub tab, connect live to downstream `stdio`/`http` MCP servers, toggle individual servers/tools ON/OFF, and expose them to external AIs through 3 lightweight `tool_discovery` tools without token bloat.
-- **Tunnel-Agnostic:** Exposes `http://127.0.0.1:<port>/mcp` (with optional custom Public Base URL field for FRP, Cloudflare Tunnel, ngrok, Tailscale, etc.).
+- **62 built-in tools:** reading and surgical editing, shell and background processes, tests, git, TypeScript LSP, semantic symbol edits, image/audio/video reading, and persistent project memory and tasks.
+- **Secure remote access:** OAuth 2.1 with per-client revocable tokens for ChatGPT and Claude.ai connectors, Bearer tokens for local clients, and rate limiting.
+- **Ask mode:** risky actions (shell commands, deletes, sensitive files) wait for you to click Allow in VS Code.
+- **Local MCP Hub:** connect other MCP servers (browser automation, etc.) and expose them through three lightweight discovery tools.
+- **Tunnel-agnostic:** the server binds to `127.0.0.1` only. Publish it with FRP, Cloudflare Tunnel, Tailscale or ngrok.
+
+Open a folder, then open **AI MCP Bridge → Control Center** from the activity bar.

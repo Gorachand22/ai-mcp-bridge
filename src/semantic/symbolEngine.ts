@@ -9,7 +9,7 @@ import { editFileLines, type EditHistoryStore } from "../workspace/editing.js";
 import { globWorkspaceFiles } from "../workspace/glob.js";
 import { getFileOutline } from "../workspace/outline.js";
 import { searchInWorkspace } from "../workspace/search.js";
-import type { ToolHandlersContext } from "../mcp/tools.js";
+import type { ToolHandlersContext } from "../mcp/toolRuntime.js";
 
 export interface SemanticSymbolMatch {
   file: string;

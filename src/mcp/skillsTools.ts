@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { okText } from "./response.js";
-import { okJson, runTool, type ToolHandlersContext } from "./tools.js";
+import { okJson, runTool, type ToolHandlersContext } from "./toolRuntime.js";
 
 export function registerSkillsTools(server: McpServer, ctx: ToolHandlersContext): void {
   server.registerTool(
