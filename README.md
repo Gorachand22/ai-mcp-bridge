@@ -9,13 +9,21 @@
 A secure, local MCP server that gives web AI chats the same workspace powers as Claude Code or Codex: read, search, surgically edit, run commands, test, use git, see images and video, and plug in more MCP servers on demand.
 
 [![License: PolyForm Strict](https://img.shields.io/badge/License-PolyForm%20Strict%201.0.0-orange.svg)](LICENSE)
-[![Download VSIX](https://img.shields.io/badge/Download-VSIX-2ea44f?logo=github)](../../releases/latest)
+[![Download VSIX](https://img.shields.io/badge/Download-VSIX-2ea44f?logo=github)](https://github.com/Gorachand22/ai-mcp-bridge/releases/latest)
 [![MCP](https://img.shields.io/badge/Model%20Context%20Protocol-server-6E56CF)](https://modelcontextprotocol.io)
 [![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-339933?logo=node.js&logoColor=white)](https://nodejs.org)
 [![VS Code / Antigravity](https://img.shields.io/badge/VS%20Code%20%7C%20Antigravity-extension-007ACC?logo=visualstudiocode&logoColor=white)](#quick-start)
+[![CI](https://github.com/Gorachand22/ai-mcp-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/Gorachand22/ai-mcp-bridge/actions/workflows/ci.yml)
+[![GitHub stars](https://img.shields.io/github/stars/Gorachand22/ai-mcp-bridge?style=social)](https://github.com/Gorachand22/ai-mcp-bridge/stargazers)
 [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
 
 [Download](#download) · [Quick start](#quick-start) · [Connect your AI](#connect-your-ai) · [Tools](#tools) · [Recommended add-ons](#recommended-add-ons-local-mcp-hub) · [Security](#security) · [FAQ](#faq)
+
+<br>
+
+<img src="docs/images/control-center.png" alt="AI MCP Bridge Control Center: live status, endpoints with copy buttons, permission modes and access token" width="720">
+
+<sub>The Control Center inside VS Code / Antigravity</sub>
 
 </div>
 
@@ -45,7 +53,7 @@ The server only ever listens on `127.0.0.1`. Remote access goes through a tunnel
 
 ## Download
 
-**[⬇ Download the latest `.vsix` from Releases](../../releases/latest)**: no build tools needed.
+**[⬇ Download the latest `.vsix` from Releases](https://github.com/Gorachand22/ai-mcp-bridge/releases/latest)**: no build tools needed.
 
 Works in VS Code, Antigravity, Cursor, Windsurf and other VS Code-based editors. Optional extras: [ffmpeg](https://ffmpeg.org/download.html) for large images, audio and video, and [uv](https://docs.astral.sh/uv/getting-started/installation/) for Python-based add-ons such as Serena.
 
@@ -62,7 +70,7 @@ Works in VS Code, Antigravity, Cursor, Windsurf and other VS Code-based editors.
 Requires Node.js 20+.
 
 ```bash
-git clone <this repository>
+git clone https://github.com/Gorachand22/ai-mcp-bridge.git
 cd ai-mcp-bridge
 npm install
 npm run ext:package        # creates extension/ai-mcp-bridge-<version>.vsix

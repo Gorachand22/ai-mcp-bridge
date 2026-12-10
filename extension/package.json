@@ -5,6 +5,15 @@
   "version": "1.2.0",
   "publisher": "ai-mcp-bridge",
   "license": "SEE LICENSE IN LICENSE",
+  "author": "Gorachand22",
+  "homepage": "https://github.com/Gorachand22/ai-mcp-bridge#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Gorachand22/ai-mcp-bridge.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Gorachand22/ai-mcp-bridge/issues"
+  },
   "icon": "assets/icon.png",
   "categories": [
     "Machine Learning",

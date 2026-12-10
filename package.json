@@ -47,6 +47,15 @@
     "local-first"
   ],
   "license": "PolyForm-Strict-1.0.0",
+  "author": "Gorachand22",
+  "homepage": "https://github.com/Gorachand22/ai-mcp-bridge#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Gorachand22/ai-mcp-bridge.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Gorachand22/ai-mcp-bridge/issues"
+  },
   "engines": {
     "node": ">=20"
   }
