@@ -9,9 +9,17 @@ let editorPanel: vscode.WebviewPanel | undefined;
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   controller = new BridgeExtensionController(context);
 
+  const mediaRoot = vscode.Uri.joinPath(context.extensionUri, "media");
+
   const bindWebview = (webview: vscode.Webview): vscode.Disposable => {
-    webview.options = { enableScripts: true };
-    webview.html = renderControlCenterHtml(randomBytes(16).toString("hex"));
+    webview.options = { enableScripts: true, localResourceRoots: [mediaRoot] };
+    webview.html = renderControlCenterHtml({
+      mediaDir: mediaRoot.fsPath,
+      nonce: randomBytes(16).toString("hex"),
+      cspSource: webview.cspSource,
+      styleUri: webview.asWebviewUri(vscode.Uri.joinPath(mediaRoot, "controlCenter.css")).toString(),
+      scriptUri: webview.asWebviewUri(vscode.Uri.joinPath(mediaRoot, "controlCenter.js")).toString(),
+    });
 
     const subState = controller!.onStateChange((st) => {
       void webview.postMessage({ type: "state", state: st });
@@ -44,7 +52,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         "aiMcpBridge.panel",
         "AI MCP Bridge",
         vscode.ViewColumn.One,
-        { enableScripts: true, retainContextWhenHidden: true }
+        { enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [mediaRoot] }
       );
       const disp = bindWebview(editorPanel.webview);
       editorPanel.onDidDispose(() => {

@@ -1,0 +1,205 @@
+  <div class="ambient-bg">
+    <div class="orb orb-1"></div>
+    <div class="orb orb-2"></div>
+    <div class="orb orb-3"></div>
+  </div>
+
+  <div class="shell">
+    <div class="glass">
+      <div class="row between" style="margin-bottom:8px">
+        <div class="row">
+          <span class="brand-title">AI MCP Bridge</span>
+          <span class="pill-badge"><span id="statusDot" class="dot"></span><span id="statusLabel">Stopped</span></span>
+        </div>
+        <div class="row">
+          <button id="btnStartStop" class="primary sm">Start</button>
+          <button id="btnRestart" class="sm">Restart</button>
+          <button id="btnOpenTab" class="sm" title="Open in Editor Tab">Tab</button>
+        </div>
+      </div>
+      <div class="row between">
+        <span class="pill-badge" id="workspaceBadge">Workspace: -</span>
+        <span class="pill-badge" id="exposedBadge">0 tools exposed</span>
+      </div>
+    </div>
+
+    <div id="errorBanner" class="err-banner hidden"></div>
+
+    <div class="tabs">
+      <button class="tab-btn active" data-tab="connect">Connect</button>
+      <button class="tab-btn" data-tab="tools">Tools</button>
+      <button class="tab-btn" data-tab="hub">MCP Hub</button>
+      <button class="tab-btn" data-tab="skills">Skills</button>
+      <button class="tab-btn" data-tab="activity">Activity</button>
+    </div>
+
+    <!-- TAB 1: CONNECT -->
+    <div id="tab-connect">
+      <div class="glass">
+        <div class="card-title">Endpoints &amp; Remote Access</div>
+        <div class="muted" style="margin-bottom:6px">Local HTTP endpoint (connect via your preferred tunnel or reverse proxy):</div>
+        <div class="mono-box" id="localUrlBox">-</div>
+        <div class="row" style="margin-bottom:10px">
+          <button class="sm copy-btn" id="copyLocalUrl">Copy Local URL</button>
+          <button class="sm copy-btn" id="copyLocalWithToken">Copy Local + Token</button>
+          <button class="sm copy-btn" id="copyClientJson">Copy Client JSON</button>
+        </div>
+
+        <label class="field">Public Endpoint URL (Optional)</label>
+        <div class="row nowrap">
+          <input id="publicUrlInput" type="text" placeholder="https://mcp.yourdomain.com" style="flex:1" />
+          <button id="savePublicUrl" class="sm primary">Save</button>
+        </div>
+        <div id="publicUrlSection" class="hidden" style="margin-top:9px">
+          <div id="httpWarnTip" class="muted hidden" style="color:#fbbf24;margin-bottom:6px">
+            Remote AI clients (ChatGPT / Claude) require <strong>https://</strong> rather than http://.
+          </div>
+          <div class="mono-box" id="publicUrlBox">-</div>
+          <div class="row">
+            <button class="sm primary copy-btn" id="copyPublicWithToken">Copy Public + Token</button>
+            <button class="sm copy-btn" id="copyPublicUrl">Copy Public Base</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="glass">
+        <div class="card-title">Security &amp; Server Controls</div>
+        <div class="row between" style="margin-bottom:10px">
+          <span class="muted" style="color:var(--text);font-weight:600">Permission Mode</span>
+          <div class="pill-group" id="modePills">
+            <button class="pill" data-mode="turbo">Turbo</button>
+            <button class="pill" data-mode="ask">Ask</button>
+            <button class="pill" data-mode="strict">Strict</button>
+            <button class="pill" data-mode="read-only">Read-Only</button>
+          </div>
+        </div>
+        <div class="muted" id="modeHint" style="margin:-4px 0 10px"></div>
+        <div class="row between" style="margin-bottom:10px">
+          <div>
+            <label class="field" style="margin-top:0">HTTP Port</label>
+            <div class="row nowrap">
+              <input id="portInput" type="number" min="1" max="65535" style="width:96px" />
+              <button id="savePort" class="sm">Apply</button>
+            </div>
+          </div>
+          <div style="text-align:right">
+            <label class="field" style="margin-top:0">Require Auth Token</label>
+            <label class="switch">
+              <input id="authToggle" type="checkbox" />
+              <span class="slider"></span>
+            </label>
+          </div>
+        </div>
+        <label class="field">Bearer / Query Auth Token</label>
+        <div class="row nowrap">
+          <input id="tokenInput" type="password" readonly style="flex:1" />
+          <button id="toggleTokenVis" class="sm">Show</button>
+          <button id="copyToken" class="sm copy-btn">Copy</button>
+          <button id="rotateToken" class="sm danger">Rotate</button>
+        </div>
+        <div class="muted" style="margin-top:6px">Rotate also disconnects every OAuth client below.</div>
+        <div class="row between" style="margin-top:10px">
+          <div>
+            <span class="muted" style="color:var(--text);font-weight:600">Allow token in URL (?token=)</span>
+            <div class="muted">Needed only for clients without OAuth. URLs end up in proxy logs, so prefer OAuth.</div>
+          </div>
+          <label class="switch">
+            <input id="queryTokenToggle" type="checkbox" />
+            <span class="slider"></span>
+          </label>
+        </div>
+      </div>
+
+      <div class="glass">
+        <div class="card-title">Connected OAuth Clients</div>
+        <div class="muted" style="margin-bottom:8px">Apps that connected through the OAuth consent page. Each has its own revocable token.</div>
+        <div id="oauthClientList"></div>
+      </div>
+    </div>
+
+    <!-- TAB 2: BUILT-IN TOOLS -->
+    <div id="tab-tools" class="hidden">
+      <div class="glass">
+        <div class="row nowrap" style="margin-bottom:8px">
+          <input id="toolSearch" type="text" placeholder="Filter built-in tools..." style="flex:1" />
+          <button id="enableVisibleTools" class="sm">Enable All</button>
+          <button id="disableVisibleTools" class="sm">Disable All</button>
+        </div>
+        <div id="categoryChips" class="pill-group" style="margin-bottom:9px"></div>
+        <div id="builtinToolList" class="scroll-box"></div>
+      </div>
+    </div>
+
+    <!-- TAB 3: LOCAL MCP HUB -->
+    <div id="tab-hub" class="hidden">
+      <div class="glass">
+        <div class="row between" style="margin-bottom:6px">
+          <div class="card-title" style="margin:0">Downstream MCP Config</div>
+          <div class="row">
+            <button id="importGeminiCfg" class="sm" title="Import from ~/.gemini/config/mcp_config.json">Import Local</button>
+            <button id="refreshAllHub" class="sm">Refresh All</button>
+          </div>
+        </div>
+        <div class="muted" style="margin-bottom:7px">
+          Paste any standard <code>{"mcpServers": {...}}</code> config. Connected servers are exposed token-efficiently through <code>tool_discovery</code> (3 tools).
+        </div>
+        <textarea id="hubJsonInput" spellcheck="false" placeholder='{
+  "mcpServers": {
+    "server-name": { "command": "npx", "args": ["-y", "..."] }
+  }
+}'></textarea>
+        <div class="row between" style="margin-top:8px">
+          <span class="muted" id="hubSummaryText">0 servers connected</span>
+          <button id="saveHubConfig" class="primary sm">Save &amp; Connect</button>
+        </div>
+      </div>
+
+      <div id="hubServersList"></div>
+    </div>
+
+    <!-- TAB 4: SKILLS -->
+    <div id="tab-skills" class="hidden">
+      <div class="glass">
+        <div class="row between" style="margin-bottom:8px">
+          <div class="card-title" style="margin:0">Skill Folders</div>
+          <button id="reloadSkillsBtn" class="xs">Reload</button>
+        </div>
+        <div class="muted" style="margin-bottom:7px;font-size:10.5px">
+          Workspace <code>.agents/skills</code> is auto-detected. Add extra skill directories below; external AIs browse them progressively via <code>load_skill</code> and <code>get_skill</code>.
+        </div>
+        <div class="row nowrap" style="margin-bottom:8px">
+          <input id="skillRootInput" type="text" style="flex:1" placeholder="Path to skills folder (e.g. C:\Users\...\.gemini\config\skills)" />
+          <button id="addSkillRootBtn" class="primary sm">Add</button>
+        </div>
+        <div id="skillRootsList"></div>
+      </div>
+
+      <div class="glass">
+        <div class="row between" style="margin-bottom:8px">
+          <div class="card-title" style="margin:0">Discovered Skills</div>
+          <span class="muted" id="skillsSummaryText">0 enabled</span>
+        </div>
+        <div class="row nowrap" style="margin-bottom:8px">
+          <input id="skillSearch" type="text" style="flex:1" placeholder="Search skills..." />
+        </div>
+        <div id="skillsList" class="scroll-box"></div>
+      </div>
+    </div>
+
+    <!-- TAB 5: ACTIVITY -->
+    <div id="tab-activity" class="hidden">
+      <div class="glass">
+        <div class="row between" style="margin-bottom:8px">
+          <div class="card-title" style="margin:0">Live Request Activity</div>
+          <div class="row">
+            <button id="filterErrorsBtn" class="xs">Errors Only</button>
+            <button id="openDebugLog" class="xs primary">Open .log</button>
+            <button id="copyLogPath" class="xs">Copy Path</button>
+            <button id="clearAudit" class="xs danger">Clear</button>
+          </div>
+        </div>
+        <div class="muted" style="margin-bottom:7px;font-size:10.5px" id="debugLogPathLabel">Click any entry to inspect args &amp; response.</div>
+        <div id="auditList" class="scroll-box"></div>
+      </div>
+    </div>
+  </div>

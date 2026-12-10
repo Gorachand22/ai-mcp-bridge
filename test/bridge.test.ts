@@ -947,10 +947,25 @@ test("Serena semantic tools & Skills progressive disclosure", async () => {
     assert.equal(getDisabled.body.result.isError, true);
 
     // 9. Validate rendered Control Center webview HTML has valid, crash-free JavaScript
-    const html = renderControlCenterHtml("nonce-test");
-    const scriptMatch = /<script[^>]*>([\s\S]*?)<\/script>/.exec(html);
-    assert.ok(scriptMatch?.[1], "webview script block missing");
-    assert.doesNotThrow(() => new vm.Script(scriptMatch[1]));
+    const mediaDir = path.resolve("extension", "media");
+    const html = renderControlCenterHtml({
+      mediaDir,
+      nonce: "nonce-test",
+      cspSource: "vscode-resource:",
+      styleUri: "style.css",
+      scriptUri: "script.js",
+    });
+    assert.ok(html.includes('<script nonce="nonce-test" src="script.js"></script>'));
+    assert.ok(html.includes('<link rel="stylesheet" href="style.css" />'));
+    assert.ok(html.includes('id="modePills"') && html.includes('data-mode="ask"'));
+    assert.ok(!/<script nonce="nonce-test">/.test(html), "no inline script");
+    const script = await fs.readFile(path.join(mediaDir, "controlCenter.js"), "utf8");
+    assert.doesNotThrow(() => new vm.Script(script));
+    // Every element id the script looks up must exist in the markup.
+    const markup = await fs.readFile(path.join(mediaDir, "controlCenter.html"), "utf8");
+    const ids = new Set([...markup.matchAll(/id="([^"]+)"/g)].map((m) => m[1]));
+    const missing = [...new Set([...script.matchAll(/\$\("([^"]+)"\)/g)].map((m) => m[1]))].filter((id) => !ids.has(id));
+    assert.deepEqual(missing, [], `script references missing ids: ${missing.join(", ")}`);
   } finally {
     await server.stop();
     await services.disposeExecution();
