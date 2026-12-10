@@ -150,7 +150,8 @@ async function main(): Promise<void> {
   } else {
     if (opts.requireAuth) {
       const token = await services.auth.ensureToken();
-      log.info(`Bearer token ready (stored in ${services.dataDir}/auth-token): ${token}`);
+      // Never print the full secret: logs end up in terminals, CI output and screenshots.
+      log.info(`Bearer token ready (${token.slice(0, 10)}…, full value in ${services.dataDir}/auth-token)`);
     }
     const handle = await startMcpHttpServer({
       services,

@@ -1,26 +1,23 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AuthenticationManager } from "./authenticationManager.js";
+import type { ClientAuthMethod, OAuthClient } from "./oauthStore.js";
+import { clientKey, FailureRateLimiter } from "./rateLimiter.js";
+import { readBodyString, sendJson } from "../core/http.js";
 import type { Logger } from "../logger.js";
 
-interface RegisteredClient {
-  clientId: string;
-  clientSecret?: string;
-  clientName?: string;
-  redirectUris: string[];
-}
+/**
+ * OAuth 2.1 authorization server for MCP remote clients (ChatGPT, Claude.ai, etc.).
+ *
+ * Flow: dynamic client registration → /oauth/authorize consent page (the human proves
+ * ownership by pasting the master bridge token) → authorization code + PKCE (S256) →
+ * per-client access/refresh tokens. The master token itself is never handed to clients.
+ */
 
 interface AuthCodeEntry {
   clientId: string;
   redirectUri: string;
-  codeChallenge?: string;
-  codeChallengeMethod?: string;
-  scope: string;
-  expiresAt: number;
-}
-
-interface RefreshTokenEntry {
-  clientId: string;
+  codeChallenge: string;
   scope: string;
   expiresAt: number;
 }
@@ -32,13 +29,15 @@ export interface OAuthHandlerOptions {
 }
 
 const AUTH_CODE_TTL_MS = 5 * 60 * 1000;
-const REFRESH_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_FORM_BYTES = 64 * 1024;
+const MAX_PENDING_CODES = 500;
+const SUPPORTED_SCOPE = "mcp:tools";
+const NO_AUTH_ACCESS_TOKEN = "aimcp-no-auth";
 
 export function getRequestOrigin(req: IncomingMessage): string {
   const hostHeader = req.headers["x-forwarded-host"] ?? req.headers["host"] ?? "127.0.0.1";
-  const rawHost = Array.isArray(hostHeader) ? hostHeader[0] : hostHeader;
-  const host = rawHost.split(",")[0]?.trim() || "127.0.0.1";
+  const rawHost = Array.isArray(hostHeader) ? hostHeader[0]! : hostHeader;
+  const host = sanitizeHost(rawHost.split(",")[0]?.trim() || "127.0.0.1");
 
   const protoHeader = req.headers["x-forwarded-proto"];
   const rawProto = Array.isArray(protoHeader) ? protoHeader[0] : protoHeader;
@@ -55,28 +54,29 @@ export function getRequestOrigin(req: IncomingMessage): string {
     proto = "https";
   }
 
-  const hostOnly = host.split(":")[0]?.toLowerCase() ?? "";
-  const isLocalHost =
-    hostOnly === "127.0.0.1" || hostOnly === "localhost" || hostOnly === "::1" || hostOnly === "[::1]";
+  const hostOnly = host.replace(/:\d+$/, "").toLowerCase();
+  const isLocalHost = ["127.0.0.1", "localhost", "::1", "[::1]"].includes(hostOnly);
 
-  // Behind reverse proxies/tunnels (e.g. Coolify + FRP), internal hop may overwrite x-forwarded-proto=http
+  // Behind reverse proxies/tunnels (e.g. Coolify + FRP) an internal hop may rewrite proto to http.
   if (!isLocalHost && (!proto || proto === "http")) {
     proto = "https";
   }
-  if (!proto) {
-    proto = "http";
-  }
+  return `${proto ?? "http"}://${host}`;
+}
 
-  return `${proto}://${host}`;
+/** Strips anything that is not a valid host[:port] character to prevent header-injection tricks. */
+function sanitizeHost(host: string): string {
+  const cleaned = host.replace(/[^A-Za-z0-9.\-:[\]]/g, "");
+  return cleaned || "127.0.0.1";
 }
 
 export class McpOAuthHandler {
   private readonly auth: AuthenticationManager;
   private readonly requireAuth: boolean;
   private readonly log: Logger;
-  private readonly clients = new Map<string, RegisteredClient>();
   private readonly authCodes = new Map<string, AuthCodeEntry>();
-  private readonly refreshTokens = new Map<string, RefreshTokenEntry>();
+  private readonly consentLimiter = new FailureRateLimiter(8, 10 * 60 * 1000, 15 * 60 * 1000);
+  private readonly registerLimiter = new FailureRateLimiter(30, 60 * 60 * 1000, 60 * 60 * 1000);
 
   constructor(options: OAuthHandlerOptions) {
     this.auth = options.auth;
@@ -84,27 +84,18 @@ export class McpOAuthHandler {
     this.log = options.log;
   }
 
-  /**
-   * Handles OAuth discovery, registration, authorization, and token endpoints.
-   * Returns true if the request was handled, false if the path is not an OAuth route.
-   */
+  /** Returns true if the request was an OAuth route and has been answered. */
   async handleRequest(req: IncomingMessage, res: ServerResponse, url: URL): Promise<boolean> {
     const pathname = url.pathname;
     const origin = getRequestOrigin(req);
 
-    if (
-      pathname === "/.well-known/oauth-protected-resource" ||
-      pathname === "/.well-known/oauth-protected-resource/mcp"
-    ) {
-      if (req.method !== "GET") {
-        sendMethodNotAllowed(res);
-        return true;
-      }
+    if (pathname === "/.well-known/oauth-protected-resource" || pathname === "/.well-known/oauth-protected-resource/mcp") {
+      if (req.method !== "GET") return sendMethodNotAllowed(res);
       sendJson(res, 200, {
         resource: `${origin}/mcp`,
         authorization_servers: [origin],
-        bearer_methods_supported: ["header", "query"],
-        scopes_supported: ["mcp:tools"],
+        bearer_methods_supported: ["header"],
+        scopes_supported: [SUPPORTED_SCOPE],
       });
       return true;
     }
@@ -115,59 +106,54 @@ export class McpOAuthHandler {
       pathname === "/.well-known/openid-configuration" ||
       pathname === "/.well-known/openid-configuration/mcp"
     ) {
-      if (req.method !== "GET") {
-        sendMethodNotAllowed(res);
-        return true;
-      }
+      if (req.method !== "GET") return sendMethodNotAllowed(res);
       sendJson(res, 200, {
         issuer: origin,
         authorization_endpoint: `${origin}/oauth/authorize`,
         token_endpoint: `${origin}/oauth/token`,
         registration_endpoint: `${origin}/oauth/register`,
+        revocation_endpoint: `${origin}/oauth/revoke`,
         response_types_supported: ["code"],
         grant_types_supported: ["authorization_code", "refresh_token"],
-        code_challenge_methods_supported: ["S256", "plain"],
+        code_challenge_methods_supported: ["S256"],
         token_endpoint_auth_methods_supported: ["none", "client_secret_post", "client_secret_basic"],
-        scopes_supported: ["mcp:tools"],
+        scopes_supported: [SUPPORTED_SCOPE],
       });
       return true;
     }
 
-    if (pathname === "/oauth/register") {
-      if (req.method !== "POST") {
-        sendMethodNotAllowed(res);
+    switch (pathname) {
+      case "/oauth/register":
+        if (req.method !== "POST") return sendMethodNotAllowed(res);
+        await this.handleRegister(req, res);
         return true;
-      }
-      await this.handleRegister(req, res);
-      return true;
+      case "/oauth/authorize":
+        if (req.method === "GET") this.handleAuthorizeGet(res, url);
+        else if (req.method === "POST") await this.handleAuthorizePost(req, res);
+        else sendMethodNotAllowed(res);
+        return true;
+      case "/oauth/token":
+        if (req.method !== "POST") return sendMethodNotAllowed(res);
+        await this.handleToken(req, res);
+        return true;
+      case "/oauth/revoke":
+        if (req.method !== "POST") return sendMethodNotAllowed(res);
+        await this.handleRevoke(req, res);
+        return true;
+      default:
+        return false;
     }
-
-    if (pathname === "/oauth/authorize") {
-      if (req.method === "GET") {
-        this.handleAuthorizeGet(res, url);
-        return true;
-      }
-      if (req.method === "POST") {
-        await this.handleAuthorizePost(req, res);
-        return true;
-      }
-      sendMethodNotAllowed(res);
-      return true;
-    }
-
-    if (pathname === "/oauth/token") {
-      if (req.method !== "POST") {
-        sendMethodNotAllowed(res);
-        return true;
-      }
-      await this.handleToken(req, res);
-      return true;
-    }
-
-    return false;
   }
 
   private async handleRegister(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const key = clientKey(req);
+    if (this.registerLimiter.retryAfterMs(key) > 0) {
+      sendJson(res, 429, { error: "slow_down", error_description: "Too many registrations." });
+      return;
+    }
+    // Every registration counts toward the budget (registrations are cheap to spam).
+    this.registerLimiter.recordFailure(key);
+
     let body: Record<string, unknown>;
     try {
       const raw = await readBodyString(req, MAX_FORM_BYTES);
@@ -177,345 +163,338 @@ export class McpOAuthHandler {
       return;
     }
 
-    const redirectUris = Array.isArray(body.redirect_uris)
-      ? body.redirect_uris.filter((u): u is string => typeof u === "string" && isValidRedirectUri(u))
-      : [];
+    const requested = Array.isArray(body.redirect_uris) ? body.redirect_uris : [];
+    const redirectUris = requested.filter((u): u is string => typeof u === "string" && isValidRedirectUri(u)).slice(0, 10);
+    if (redirectUris.length === 0) {
+      sendJson(res, 400, {
+        error: "invalid_redirect_uri",
+        error_description: "At least one https (or loopback http) redirect_uri is required.",
+      });
+      return;
+    }
+
+    const rawMethod = typeof body.token_endpoint_auth_method === "string" ? body.token_endpoint_auth_method : "client_secret_post";
+    const authMethod: ClientAuthMethod =
+      rawMethod === "none" || rawMethod === "client_secret_basic" ? rawMethod : "client_secret_post";
     const clientName = typeof body.client_name === "string" ? body.client_name : undefined;
-    const authMethod =
-      typeof body.token_endpoint_auth_method === "string"
-        ? body.token_endpoint_auth_method
-        : "client_secret_post";
 
-    const clientId = `lb_client_${randomUUID()}`;
-    const clientSecret = authMethod === "none" ? undefined : `lb_secret_${randomBytes(24).toString("hex")}`;
-
-    this.clients.set(clientId, {
-      clientId,
-      clientSecret,
-      clientName,
-      redirectUris,
-    });
-
-    this.log.info(`OAuth dynamic client registered: ${clientName ?? clientId}`);
+    const { client, clientSecret } = this.auth.oauth.registerClient({ clientName, redirectUris, authMethod });
+    this.log.info(`OAuth client registered: ${client.clientName ?? client.clientId}`);
 
     sendJson(res, 201, {
-      client_id: clientId,
+      client_id: client.clientId,
       ...(clientSecret ? { client_secret: clientSecret } : {}),
-      client_id_issued_at: Math.floor(Date.now() / 1000),
+      client_id_issued_at: Math.floor(client.createdAt / 1000),
       client_secret_expires_at: 0,
-      redirect_uris: redirectUris,
-      ...(clientName ? { client_name: clientName } : {}),
-      token_endpoint_auth_method: authMethod,
+      redirect_uris: client.redirectUris,
+      ...(client.clientName ? { client_name: client.clientName } : {}),
+      token_endpoint_auth_method: client.authMethod,
       grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
+      scope: SUPPORTED_SCOPE,
     });
+  }
+
+  /** Validates authorize params shared by GET and POST. Returns an error message or the client. */
+  private validateAuthorizeParams(p: URLSearchParams): { error: string } | { client: OAuthClient } {
+    const client = this.auth.oauth.getClient(p.get("client_id") ?? "");
+    if (!client) return { error: "Unknown client_id. Remove and re-add the connector in your AI app." };
+    const redirectUri = p.get("redirect_uri") ?? "";
+    if (!client.redirectUris.includes(redirectUri)) {
+      return { error: "redirect_uri does not match the URIs registered for this client." };
+    }
+    if (!p.get("code_challenge")) return { error: "PKCE code_challenge is required." };
+    if ((p.get("code_challenge_method") ?? "S256") !== "S256") {
+      return { error: "Only the S256 code_challenge_method is supported." };
+    }
+    return { client };
   }
 
   private handleAuthorizeGet(res: ServerResponse, url: URL): void {
-    const responseType = url.searchParams.get("response_type") ?? "";
-    const clientId = url.searchParams.get("client_id") ?? "";
-    const redirectUri = url.searchParams.get("redirect_uri") ?? "";
-    const state = url.searchParams.get("state") ?? "";
-    const codeChallenge = url.searchParams.get("code_challenge") ?? "";
-    const codeChallengeMethod = url.searchParams.get("code_challenge_method") ?? "S256";
-    const scope = url.searchParams.get("scope") ?? "mcp:tools";
-
-    if (responseType !== "code") {
+    const p = url.searchParams;
+    if ((p.get("response_type") ?? "") !== "code") {
       sendHtml(res, 400, renderErrorPage("Unsupported response_type. Expected 'code'."));
       return;
     }
-    if (!redirectUri || !isValidRedirectUri(redirectUri)) {
-      sendHtml(res, 400, renderErrorPage("Invalid or missing redirect_uri."));
+    const check = this.validateAuthorizeParams(p);
+    if ("error" in check) {
+      sendHtml(res, 400, renderErrorPage(check.error));
       return;
     }
-
-    const clientName = this.clients.get(clientId)?.clientName ?? (clientId || "MCP Client");
-    sendHtml(
-      res,
-      200,
-      renderAuthorizePage({
-        clientName,
-        clientId,
-        redirectUri,
-        state,
-        codeChallenge,
-        codeChallengeMethod,
-        scope,
-        requireAuth: this.requireAuth,
-      })
-    );
+    sendHtml(res, 200, renderAuthorizePage(consentModel(check.client, p, this.requireAuth)));
   }
 
   private async handleAuthorizePost(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    let params: URLSearchParams;
+    let p: URLSearchParams;
     try {
-      const raw = await readBodyString(req, MAX_FORM_BYTES);
-      params = new URLSearchParams(raw);
+      p = new URLSearchParams(await readBodyString(req, MAX_FORM_BYTES));
     } catch {
       sendHtml(res, 400, renderErrorPage("Invalid form submission."));
       return;
     }
 
-    const action = params.get("action") ?? "authorize";
-    const clientId = params.get("client_id") ?? "";
-    const redirectUri = params.get("redirect_uri") ?? "";
-    const state = params.get("state") ?? "";
-    const codeChallenge = params.get("code_challenge") ?? "";
-    const codeChallengeMethod = params.get("code_challenge_method") ?? "S256";
-    const scope = params.get("scope") ?? "mcp:tools";
-    const token = (params.get("token") ?? "").trim();
-
-    if (!redirectUri || !isValidRedirectUri(redirectUri)) {
-      sendHtml(res, 400, renderErrorPage("Invalid or missing redirect_uri."));
+    const check = this.validateAuthorizeParams(p);
+    if ("error" in check) {
+      sendHtml(res, 400, renderErrorPage(check.error));
       return;
     }
+    const { client } = check;
+    const redirectUri = p.get("redirect_uri")!;
+    const state = p.get("state") ?? "";
 
-    if (action === "deny") {
-      const target = new URL(redirectUri);
-      target.searchParams.set("error", "access_denied");
-      if (state) {
-        target.searchParams.set("state", state);
-      }
-      redirect(res, target.toString());
+    if ((p.get("action") ?? "authorize") === "deny") {
+      redirect(res, withParams(redirectUri, { error: "access_denied", state }));
       return;
     }
 
     if (this.requireAuth) {
-      const valid = await this.auth.validateToken(token);
-      if (!valid) {
-        const clientName = this.clients.get(clientId)?.clientName ?? (clientId || "MCP Client");
+      const key = clientKey(req);
+      const tokenOk = await this.auth.validateMasterToken(p.get("token") ?? "");
+      const wait = tokenOk ? 0 : this.consentLimiter.retryAfterMs(key);
+      if (wait > 0) {
         sendHtml(
           res,
-          403,
+          429,
           renderAuthorizePage({
-            clientName,
-            clientId,
-            redirectUri,
-            state,
-            codeChallenge,
-            codeChallengeMethod,
-            scope,
-            requireAuth: this.requireAuth,
-            error: "Invalid AI MCP Bridge authentication token. Check your server token and try again.",
+            ...consentModel(client, p, this.requireAuth),
+            error: `Too many failed attempts. Try again in ${Math.ceil(wait / 60000)} minute(s).`,
           })
         );
         return;
       }
+      if (!tokenOk) {
+        this.consentLimiter.recordFailure(key);
+        this.log.warn(`OAuth consent rejected (bad token) for ${client.clientName ?? client.clientId}`);
+        sendHtml(
+          res,
+          403,
+          renderAuthorizePage({
+            ...consentModel(client, p, this.requireAuth),
+            error: "Invalid AI MCP Bridge token. Copy it from the Control Center and try again.",
+          })
+        );
+        return;
+      }
+      this.consentLimiter.recordSuccess(key);
     }
 
-    this.pruneExpired();
-    const code = `aimcp_code_${randomBytes(24).toString("hex")}`;
+    this.pruneCodes();
+    const code = `aimcp_code_${randomBytes(24).toString("base64url")}`;
     this.authCodes.set(code, {
-      clientId,
+      clientId: client.clientId,
       redirectUri,
-      codeChallenge: codeChallenge || undefined,
-      codeChallengeMethod: codeChallenge ? codeChallengeMethod : undefined,
-      scope,
+      codeChallenge: p.get("code_challenge")!,
+      scope: SUPPORTED_SCOPE,
       expiresAt: Date.now() + AUTH_CODE_TTL_MS,
     });
-
-    const target = new URL(redirectUri);
-    target.searchParams.set("code", code);
-    if (state) {
-      target.searchParams.set("state", state);
-    }
-    this.log.info(`OAuth authorization code issued for ${clientId || "MCP Client"}`);
-    redirect(res, target.toString());
+    this.log.info(`OAuth authorization granted to ${client.clientName ?? client.clientId}`);
+    redirect(res, withParams(redirectUri, { code, state }));
   }
 
   private async handleToken(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    let params: URLSearchParams;
-    try {
-      const raw = await readBodyString(req, MAX_FORM_BYTES);
-      const contentType = String(req.headers["content-type"] ?? "").toLowerCase();
-      if (contentType.includes("application/json")) {
-        const json = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
-        params = new URLSearchParams();
-        for (const [k, v] of Object.entries(json)) {
-          if (typeof v === "string") {
-            params.set(k, v);
-          }
-        }
-      } else {
-        params = new URLSearchParams(raw);
-      }
-    } catch {
+    const params = await readFormOrJson(req);
+    if (!params) {
       sendJson(res, 400, { error: "invalid_request", error_description: "Malformed token request" });
       return;
     }
-
+    const creds = extractClientCredentials(req, params);
     const grantType = params.get("grant_type");
 
     if (grantType === "authorization_code") {
       const code = params.get("code") ?? "";
-      const redirectUri = params.get("redirect_uri") ?? "";
-      const codeVerifier = params.get("code_verifier") ?? "";
-      const clientId = extractClientId(req, params);
-
       const entry = this.authCodes.get(code);
-      this.authCodes.delete(code);
+      this.authCodes.delete(code); // single use, even on failure
 
       if (!entry || entry.expiresAt < Date.now()) {
-        this.log.error(`OAuth token error: invalid or expired code (known=${Boolean(entry)})`);
-        sendJson(res, 400, { error: "invalid_grant", error_description: "Invalid or expired authorization code" });
-        return;
+        return tokenError(res, "invalid_grant", "Invalid or expired authorization code");
       }
-      if (entry.redirectUri && redirectUri && entry.redirectUri !== redirectUri) {
-        this.log.error(`OAuth token error: redirect_uri mismatch (expected=${entry.redirectUri}, got=${redirectUri})`);
-        sendJson(res, 400, { error: "invalid_grant", error_description: "redirect_uri mismatch" });
-        return;
+      if ((params.get("redirect_uri") ?? entry.redirectUri) !== entry.redirectUri) {
+        return tokenError(res, "invalid_grant", "redirect_uri mismatch");
       }
-      if (entry.clientId && clientId && entry.clientId !== clientId) {
-        this.log.error(`OAuth token error: client_id mismatch (expected=${entry.clientId}, got=${clientId})`);
-        sendJson(res, 400, { error: "invalid_grant", error_description: "client_id mismatch" });
-        return;
+      if (creds.clientId && creds.clientId !== entry.clientId) {
+        return tokenError(res, "invalid_grant", "client_id mismatch");
       }
-      if (entry.codeChallenge && !verifyPkce(codeVerifier, entry.codeChallenge, entry.codeChallengeMethod)) {
-        this.log.error("OAuth token error: PKCE verification failed");
-        sendJson(res, 400, { error: "invalid_grant", error_description: "PKCE verification failed" });
-        return;
+      const client = this.auth.oauth.getClient(entry.clientId);
+      if (!client || !this.auth.oauth.verifyClientSecret(client, creds.clientSecret)) {
+        return tokenError(res, "invalid_client", "Client authentication failed", 401);
+      }
+      if (!verifyPkceS256(params.get("code_verifier") ?? "", entry.codeChallenge)) {
+        return tokenError(res, "invalid_grant", "PKCE verification failed");
       }
 
-      const accessToken = this.requireAuth
-        ? (await this.auth.getToken()) ?? (await this.auth.ensureToken())
-        : "aimcp-no-auth";
-      const refreshToken = `aimcp_refresh_${randomBytes(24).toString("hex")}`;
-      this.refreshTokens.set(refreshToken, {
-        clientId: entry.clientId,
-        scope: entry.scope,
-        expiresAt: Date.now() + REFRESH_TOKEN_TTL_MS,
-      });
-
-      this.log.info(`OAuth access token issued for ${entry.clientId || "MCP Client"}`);
-      sendJson(res, 200, {
-        access_token: accessToken,
-        token_type: "Bearer",
-        expires_in: 86400,
-        refresh_token: refreshToken,
-        scope: entry.scope,
-      });
-      return;
+      if (!this.requireAuth) {
+        return sendTokenResponse(res, NO_AUTH_ACCESS_TOKEN, undefined, 86400, entry.scope);
+      }
+      const issued = this.auth.oauth.issueTokens(client.clientId, entry.scope);
+      this.log.info(`OAuth access token issued for ${client.clientName ?? client.clientId}`);
+      return sendTokenResponse(res, issued.accessToken, issued.refreshToken, issued.expiresIn, issued.scope);
     }
 
     if (grantType === "refresh_token") {
+      if (!this.requireAuth) {
+        return sendTokenResponse(res, NO_AUTH_ACCESS_TOKEN, undefined, 86400, SUPPORTED_SCOPE);
+      }
       const refreshToken = params.get("refresh_token") ?? "";
-      const entry = this.refreshTokens.get(refreshToken);
-      if (!entry || entry.expiresAt < Date.now()) {
-        this.refreshTokens.delete(refreshToken);
-        sendJson(res, 400, { error: "invalid_grant", error_description: "Invalid or expired refresh token" });
-        return;
+      if (creds.clientId) {
+        const client = this.auth.oauth.getClient(creds.clientId);
+        if (!client || !this.auth.oauth.verifyClientSecret(client, creds.clientSecret)) {
+          return tokenError(res, "invalid_client", "Client authentication failed", 401);
+        }
       }
-
-      const accessToken = this.requireAuth
-        ? (await this.auth.getToken()) ?? (await this.auth.ensureToken())
-        : "aimcp-no-auth";
-
-      sendJson(res, 200, {
-        access_token: accessToken,
-        token_type: "Bearer",
-        expires_in: 86400,
-        refresh_token: refreshToken,
-        scope: entry.scope,
-      });
-      return;
+      const issued = this.auth.oauth.refresh(refreshToken, creds.clientId);
+      if (!issued) {
+        return tokenError(res, "invalid_grant", "Invalid or expired refresh token");
+      }
+      return sendTokenResponse(res, issued.accessToken, issued.refreshToken, issued.expiresIn, issued.scope);
     }
 
-    sendJson(res, 400, { error: "unsupported_grant_type", error_description: "Unsupported grant_type" });
+    tokenError(res, "unsupported_grant_type", "Unsupported grant_type");
   }
 
-  private pruneExpired(): void {
+  /** RFC 7009: revoking a token revokes the whole client grant. Always answers 200. */
+  private async handleRevoke(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const params = await readFormOrJson(req);
+    const token = params?.get("token") ?? "";
+    const principal = this.auth.oauth.validateAccessToken(token);
+    if (principal) {
+      this.auth.oauth.revokeClient(principal.clientId);
+      this.log.info(`OAuth client revoked: ${principal.clientId}`);
+    }
+    res.writeHead(200, { "Cache-Control": "no-store" });
+    res.end();
+  }
+
+  private pruneCodes(): void {
     const now = Date.now();
-    for (const [k, v] of this.authCodes.entries()) {
-      if (v.expiresAt < now) {
-        this.authCodes.delete(k);
-      }
-    }
-    for (const [k, v] of this.refreshTokens.entries()) {
-      if (v.expiresAt < now) {
-        this.refreshTokens.delete(k);
-      }
+    for (const [k, v] of this.authCodes) if (v.expiresAt < now) this.authCodes.delete(k);
+    while (this.authCodes.size >= MAX_PENDING_CODES) {
+      const oldest = this.authCodes.keys().next().value;
+      if (oldest === undefined) break;
+      this.authCodes.delete(oldest);
     }
   }
 }
 
-function verifyPkce(verifier: string, challenge: string, method = "S256"): boolean {
-  if (!verifier) {
-    return false;
-  }
-  if (method === "plain") {
-    return verifier === challenge;
-  }
-  if (method === "S256") {
-    const digest = createHash("sha256").update(verifier).digest("base64url");
-    return digest === challenge;
-  }
-  return false;
+function consentModel(client: OAuthClient, p: URLSearchParams, requireAuth: boolean): ConsentModel {
+  const redirectUri = p.get("redirect_uri") ?? "";
+  return {
+    clientName: client.clientName ?? "MCP Client",
+    clientId: client.clientId,
+    redirectUri,
+    redirectHost: safeHost(redirectUri),
+    state: p.get("state") ?? "",
+    codeChallenge: p.get("code_challenge") ?? "",
+    requireAuth,
+  };
 }
 
-function extractClientId(req: IncomingMessage, params: URLSearchParams): string {
-  const fromBody = params.get("client_id");
-  if (fromBody) {
-    return fromBody;
+async function readFormOrJson(req: IncomingMessage): Promise<URLSearchParams | undefined> {
+  try {
+    const raw = await readBodyString(req, MAX_FORM_BYTES);
+    const contentType = String(req.headers["content-type"] ?? "").toLowerCase();
+    if (!contentType.includes("application/json")) return new URLSearchParams(raw);
+    const json = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(json)) if (typeof v === "string") params.set(k, v);
+    return params;
+  } catch {
+    return undefined;
   }
+}
+
+function verifyPkceS256(verifier: string, challenge: string): boolean {
+  if (verifier.length < 43 || verifier.length > 128) return false;
+  return createHash("sha256").update(verifier).digest("base64url") === challenge;
+}
+
+function extractClientCredentials(
+  req: IncomingMessage,
+  params: URLSearchParams
+): { clientId?: string; clientSecret?: string } {
   const authHeader = req.headers.authorization;
-  if (typeof authHeader === "string" && authHeader.startsWith("Basic ")) {
+  if (typeof authHeader === "string" && /^basic\s+/i.test(authHeader)) {
     try {
-      const decoded = Buffer.from(authHeader.slice(6), "base64").toString("utf8");
+      const decoded = Buffer.from(authHeader.replace(/^basic\s+/i, ""), "base64").toString("utf8");
       const colon = decoded.indexOf(":");
-      return colon >= 0 ? decoded.slice(0, colon) : decoded;
+      if (colon >= 0) {
+        return {
+          clientId: decodeURIComponent(decoded.slice(0, colon)),
+          clientSecret: decodeURIComponent(decoded.slice(colon + 1)),
+        };
+      }
     } catch {
-      return "";
+      // fall through to body credentials
     }
   }
-  return "";
+  return {
+    clientId: params.get("client_id") || undefined,
+    clientSecret: params.get("client_secret") || undefined,
+  };
 }
 
+/** https anywhere, plain http only for loopback (native/CLI clients). */
 function isValidRedirectUri(raw: string): boolean {
   try {
     const parsed = new URL(raw);
-    return parsed.protocol === "https:" || parsed.protocol === "http:";
+    if (parsed.hash) return false;
+    if (parsed.protocol === "https:") return true;
+    if (parsed.protocol === "http:") {
+      return ["localhost", "127.0.0.1", "[::1]"].includes(parsed.hostname);
+    }
+    return false;
   } catch {
     return false;
   }
 }
 
-function readBodyString(req: IncomingMessage, maxBytes: number): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    req.on("data", (chunk: Buffer) => {
-      size += chunk.length;
-      if (size > maxBytes) {
-        reject(new Error("Request body too large"));
-        req.destroy();
-        return;
-      }
-      chunks.push(chunk);
-    });
-    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    req.on("error", reject);
+function withParams(base: string, params: Record<string, string>): string {
+  const target = new URL(base);
+  for (const [k, v] of Object.entries(params)) if (v) target.searchParams.set(k, v);
+  return target.toString();
+}
+
+function safeHost(uri: string): string {
+  try {
+    return new URL(uri).host;
+  } catch {
+    return "unknown";
+  }
+}
+
+function sendTokenResponse(
+  res: ServerResponse,
+  accessToken: string,
+  refreshToken: string | undefined,
+  expiresIn: number,
+  scope: string
+): void {
+  sendJson(res, 200, {
+    access_token: accessToken,
+    token_type: "Bearer",
+    expires_in: expiresIn,
+    ...(refreshToken ? { refresh_token: refreshToken } : {}),
+    scope,
   });
 }
 
-function sendJson(res: ServerResponse, status: number, payload: unknown): void {
-  res.writeHead(status, {
-    "Content-Type": "application/json",
-    "Cache-Control": "no-store",
-  });
-  res.end(JSON.stringify(payload));
+function tokenError(res: ServerResponse, error: string, description: string, status = 400): void {
+  sendJson(res, status, { error, error_description: description });
 }
 
 function sendHtml(res: ServerResponse, status: number, html: string): void {
   res.writeHead(status, {
     "Content-Type": "text/html; charset=utf-8",
     "Cache-Control": "no-store",
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https: http://localhost:* http://127.0.0.1:*; frame-ancestors 'none'",
   });
   res.end(html);
 }
 
-function sendMethodNotAllowed(res: ServerResponse): void {
+function sendMethodNotAllowed(res: ServerResponse): true {
   res.writeHead(405, { "Content-Type": "text/plain" });
   res.end("Method Not Allowed");
+  return true;
 }
 
 function redirect(res: ServerResponse, location: string): void {
@@ -528,7 +507,8 @@ function escapeHtml(text: string): string {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 function renderErrorPage(message: string): string {
@@ -544,17 +524,18 @@ function renderErrorPage(message: string): string {
 </html>`;
 }
 
-function renderAuthorizePage(opts: {
+interface ConsentModel {
   clientName: string;
   clientId: string;
   redirectUri: string;
+  redirectHost: string;
   state: string;
   codeChallenge: string;
-  codeChallengeMethod: string;
-  scope: string;
   requireAuth: boolean;
   error?: string;
-}): string {
+}
+
+function renderAuthorizePage(opts: ConsentModel): string {
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -566,6 +547,8 @@ function renderAuthorizePage(opts: {
     .card { width: 100%; max-width: 440px; background: #181b22; border: 1px solid #2b303b; border-radius: 14px; padding: 24px; box-sizing: border-box; }
     h1 { font-size: 20px; margin: 0 0 8px; }
     p { font-size: 14px; color: #9ca3af; line-height: 1.5; margin: 0 0 16px; }
+    .host { font-family: ui-monospace, monospace; color: #fbbf24; }
+    .warn { font-size: 12px; color: #9ca3af; background: #1f2430; border-radius: 8px; padding: 10px 12px; margin-bottom: 16px; }
     .error { background: #3b1d24; border: 1px solid #7f1d1d; color: #fca5a5; padding: 10px 12px; border-radius: 8px; font-size: 13px; margin-bottom: 16px; }
     label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
     input[type="password"] { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 8px; border: 1px solid #374151; background: #0f1115; color: #f9fafb; font-size: 14px; margin-bottom: 16px; }
@@ -578,23 +561,23 @@ function renderAuthorizePage(opts: {
 <body>
   <div class="card">
     <h1>Authorize AI MCP Bridge</h1>
-    <p><strong>${escapeHtml(opts.clientName)}</strong> wants to connect to your AI MCP Bridge workspace.</p>
+    <p><strong>${escapeHtml(opts.clientName)}</strong> wants full tool access to your local workspace.</p>
+    <div class="warn">After approval you will be sent back to <span class="host">${escapeHtml(opts.redirectHost)}</span>. Only continue if you started this connection from that app.</div>
     ${opts.error ? `<div class="error">${escapeHtml(opts.error)}</div>` : ""}
     <form method="POST" action="/oauth/authorize">
       <input type="hidden" name="client_id" value="${escapeHtml(opts.clientId)}">
       <input type="hidden" name="redirect_uri" value="${escapeHtml(opts.redirectUri)}">
       <input type="hidden" name="state" value="${escapeHtml(opts.state)}">
       <input type="hidden" name="code_challenge" value="${escapeHtml(opts.codeChallenge)}">
-      <input type="hidden" name="code_challenge_method" value="${escapeHtml(opts.codeChallengeMethod)}">
-      <input type="hidden" name="scope" value="${escapeHtml(opts.scope)}">
+      <input type="hidden" name="code_challenge_method" value="S256">
       ${
         opts.requireAuth
-          ? `<label for="token">AI MCP Bridge Authentication Token</label>
-             <input id="token" name="token" type="password" placeholder="aimcp_..." required autofocus>`
+          ? `<label for="token">AI MCP Bridge token (from the Control Center)</label>
+             <input id="token" name="token" type="password" placeholder="aimcp_..." autocomplete="off" required autofocus>`
           : ""
       }
       <div class="actions">
-        <button type="submit" name="action" value="deny" class="secondary">Deny</button>
+        <button type="submit" name="action" value="deny" class="secondary" formnovalidate>Deny</button>
         <button type="submit" name="action" value="authorize" class="primary">Authorize</button>
       </div>
     </form>

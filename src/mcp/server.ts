@@ -5,7 +5,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { AppServices } from "../core/appServices.js";
 import { registerMcpTools, runWithToolArgs, type ToolHandlersContext } from "./tools.js";
-import { readJsonBody, setCorsHeaders } from "./transport.js";
+import { HttpBodyError, readJsonBody, sendJson, setCorsHeaders } from "../core/http.js";
 import type { Logger } from "../logger.js";
 import { PermissionManager } from "../security/permissionManager.js";
 import { DISCOVERY_TOOL_NAMES } from "../security/toolPermissions.js";
@@ -15,10 +15,8 @@ import {
   getMcpClientDisplayLabel,
   getMcpClientInfoName,
 } from "./clientInfo.js";
-import {
-  AuthenticationManager,
-  extractAuthToken,
-} from "../auth/authenticationManager.js";
+import { AuthenticationManager, extractAuthToken } from "../auth/authenticationManager.js";
+import { clientKey, FailureRateLimiter } from "../auth/rateLimiter.js";
 import { getRequestOrigin, McpOAuthHandler } from "../auth/oauthServer.js";
 
 const AGENT_INSTRUCTIONS =
@@ -57,6 +55,8 @@ export interface McpServerOptions {
   host?: string;
   auth: AuthenticationManager;
   requireAuth: boolean;
+  /** Accept `?access_token=` style URLs (for clients that cannot send headers). Default true. */
+  allowQueryToken?: boolean;
 }
 
 export function createBridgeMcpServer(
@@ -254,6 +254,8 @@ export async function startMcpStdioServer(
 
 export async function startMcpHttpServer(options: McpServerOptions): Promise<McpHttpServerHandle> {
   const { services, log, preferredPort, auth, requireAuth } = options;
+  const allowQueryToken = options.allowQueryToken ?? true;
+  const authLimiter = new FailureRateLimiter(20, 10 * 60 * 1000, 15 * 60 * 1000);
   const host = options.host?.trim() || "127.0.0.1";
 
   if (!requireAuth) {
@@ -319,16 +321,8 @@ export async function startMcpHttpServer(options: McpServerOptions): Promise<Mcp
     const url = new URL(req.url ?? "/", `http://${host}`);
     try {
       if (url.pathname === "/health") {
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(
-          JSON.stringify({
-            status: "ok",
-            name: "ai-mcp-bridge",
-            workspaces: services.workspace.roots.map((r) => r.name),
-            sessions: sessions.size,
-            hubServers: services.hub.getSnapshot().servers.length,
-          })
-        );
+        // Unauthenticated liveness probe: reveal nothing about the workspace.
+        sendJson(res, 200, { status: "ok", name: "ai-mcp-bridge" });
         return;
       }
 
@@ -343,23 +337,41 @@ export async function startMcpHttpServer(options: McpServerOptions): Promise<Mcp
       }
 
       if (requireAuth) {
+        const key = clientKey(req);
         const token = extractAuthToken(
           req.headers as Record<string, string | string[] | undefined>,
-          url
+          url,
+          allowQueryToken
         );
-        const valid = await auth.validateToken(token);
-        if (!valid) {
-          log.info("MCP authentication failed");
-          const origin = getRequestOrigin(req);
-          res.writeHead(401, {
-            "Content-Type": "application/json",
-            "WWW-Authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"`,
-          });
-          res.end(
-            JSON.stringify({ error: "AUTHENTICATION_FAILED", message: "Authentication required." })
+        // Valid credentials always pass, so an attacker cannot lock the owner out (behind FRP
+        // every caller may share one IP). Only invalid attempts are throttled.
+        const principal = await auth.authenticate(token);
+        const wait = principal ? 0 : authLimiter.retryAfterMs(key);
+        if (wait > 0) {
+          sendJson(
+            res,
+            429,
+            { error: "RATE_LIMITED", message: "Too many failed authentication attempts." },
+            { "Retry-After": String(Math.ceil(wait / 1000)) }
           );
           return;
         }
+        if (!principal) {
+          // A missing token is the normal first step of the OAuth handshake; only count wrong ones.
+          if (token) {
+            authLimiter.recordFailure(key);
+            log.warn(`MCP authentication failed from ${key}`);
+          }
+          const origin = getRequestOrigin(req);
+          sendJson(
+            res,
+            401,
+            { error: "AUTHENTICATION_FAILED", message: "Authentication required." },
+            { "WWW-Authenticate": `Bearer resource_metadata="${origin}/.well-known/oauth-protected-resource"` }
+          );
+          return;
+        }
+        authLimiter.recordSuccess(key);
       }
 
       let body: unknown;
@@ -419,6 +431,12 @@ export async function startMcpHttpServer(options: McpServerOptions): Promise<Mcp
       res.writeHead(405, { "Content-Type": "text/plain" });
       res.end("Method Not Allowed");
     } catch (err: unknown) {
+      if (err instanceof HttpBodyError) {
+        if (!res.headersSent) {
+          sendJson(res, err.status, { jsonrpc: "2.0", error: { code: -32700, message: err.message }, id: null });
+        }
+        return;
+      }
       log.error(err instanceof Error ? err.message : "MCP request handling failed");
       if (!res.headersSent) {
         res.writeHead(500, { "Content-Type": "application/json" });
