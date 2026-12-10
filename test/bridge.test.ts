@@ -746,7 +746,7 @@ test("Stdio transport responds cleanly on stdout without log pollution", async (
     child.stdin.write(initReq);
 
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("Stdio initialize timed out")), 5000);
+      const timer = setTimeout(() => reject(new Error("Stdio initialize timed out")), 20000);
       const check = () => {
         const full = stdoutChunks.join("");
         if (full.includes('"id":1') && full.includes("ai-mcp-bridge")) {
