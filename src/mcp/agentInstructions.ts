@@ -27,4 +27,4 @@ RULES
 - Never print secrets (.env values, tokens, keys) back into the chat.
 - Media: read_image (paths: [...] to compare several at once), read_video (default overview contact sheet; then keyframes/clip on a time window from plan.zoomWindows), read_audio (long files come in windows; follow next.startSeconds). Any file size works; the bridge shrinks media to fit.
 - Specialized workflows: load_skill then get_skill when a matching skill exists.
-- Extra local MCP servers (browser automation, etc.): discover_local_mcps -> list_local_mcp_tools (namesOnly: true for big servers) -> call_local_mcp_tool. Code intelligence for many languages may be available there (e.g. a server named serena). For browser screenshots keep Chrome unminimized and select_page with bringToFront: true.`;
+- Extra local MCP servers (browser automation, etc.): discover_local_mcps -> list_local_mcp_tools (namesOnly: true for big servers) -> call_local_mcp_tool. Check there for code-intelligence servers (language servers) before reading many files by hand. For browser screenshots keep Chrome unminimized and select_page with bringToFront: true.`;

@@ -1,0 +1,16 @@
+name: Feature request
+description: Suggest an improvement or a new Hub recipe
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The task your AI couldn't do, or did badly.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Proposed solution
+      description: Could an existing tool or a Hub server cover it? New built-in tools need a strong case.

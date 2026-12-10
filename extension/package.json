@@ -20,7 +20,11 @@
     "cursor",
     "agent",
     "workspace",
-    "bridge"
+    "bridge",
+    "mcp-server",
+    "coding agent",
+    "ai agent",
+    "antigravity"
   ],
   "engines": {
     "vscode": "^1.85.0"

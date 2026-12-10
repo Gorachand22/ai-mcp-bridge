@@ -1,120 +1,210 @@
+<div align="center">
+
+<img src="extension/assets/icon.png" alt="AI MCP Bridge logo" width="96" height="96">
+
 # AI MCP Bridge
 
-Turn a web AI chat (ChatGPT, Claude.ai, Gemini, or any MCP client) into a coding agent that works in a real folder on your computer, much like Claude Code or Codex. The bridge is an MCP server with 64 built-in tools: workspace, surgical editing, shell and processes, git, TypeScript LSP, semantic symbols, media, persistent project memory, and a Local MCP Hub. It runs as a VS Code / Antigravity extension or as a standalone CLI.
+**Use ChatGPT, Claude.ai, Gemini or any MCP client as a coding agent on your own computer.**
 
-## How it fits together
+A secure, local MCP server that gives web AI chats the same workspace powers as Claude Code or Codex: read, search, surgically edit, run commands, test, use git, see images and video, and plug in more MCP servers on demand.
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![MCP](https://img.shields.io/badge/Model%20Context%20Protocol-server-6E56CF)](https://modelcontextprotocol.io)
+[![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-339933?logo=node.js&logoColor=white)](https://nodejs.org)
+[![VS Code / Antigravity](https://img.shields.io/badge/VS%20Code%20%7C%20Antigravity-extension-007ACC?logo=visualstudiocode&logoColor=white)](#quick-start)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](CONTRIBUTING.md)
+
+[Quick start](#quick-start) · [Connect your AI](#connect-your-ai) · [Tools](#tools) · [Recommended add-ons](#recommended-add-ons-local-mcp-hub) · [Security](#security) · [FAQ](#faq)
+
+</div>
+
+---
+
+## Why
+
+Web AI chats are great at reasoning but can't touch your files. Desktop agents can, but they lock you into one vendor. AI MCP Bridge sits in between: you keep using the chat app you like, and it works in a real folder on your machine through the [Model Context Protocol](https://modelcontextprotocol.io).
 
 ```
-ChatGPT / Claude.ai ──https──▶ your domain (frps on a VPS) ──tunnel──▶ frpc ──▶ 127.0.0.1:<port>/mcp ──▶ your workspace
+ChatGPT / Claude.ai / Gemini ──https──▶ your tunnel (FRP, Cloudflare, Tailscale…) ──▶ 127.0.0.1/mcp ──▶ your workspace
+Claude Code / Cursor / Codex  ─────────────── stdio or http://127.0.0.1 ─────────────────▶
 ```
 
-The server only ever binds to `127.0.0.1`. Remote access goes through a tunnel or reverse proxy you control (FRP, Cloudflare Tunnel, Tailscale, ngrok).
+The server only ever listens on `127.0.0.1`. Remote access goes through a tunnel you control.
 
-## Tools (64, plus 2 resources)
+## Features
+
+- **64 built-in tools** for a full coding loop: explore, read narrowly, edit atomically, run and wait for processes, test, diagnose, review the diff, commit.
+- **Works with web chats that never wake up on their own.** `wait_for` blocks on the server (no tokens spent) until a build finishes, a server opens a port or a log line appears, and the built-in agent playbook tells the model to keep working in the same turn.
+- **Undo that covers whole operations.** `undo_edit` reverts multi-file patches, deletes and moves in one call.
+- **Media of any size.** `read_image` takes up to 8 images per call. `read_video` turns a 1 GB recording into a contact-sheet overview, keyframes or a clip sized to what the model can accept. `read_audio` streams long recordings as compact speech windows. (Needs [ffmpeg](https://ffmpeg.org) for anything beyond small files.)
+- **Local MCP Hub.** Add any other MCP server (browser automation, language servers, databases) once. The AI discovers its tools on demand, so your tool list stays small.
+- **Safe by default.** OAuth 2.1 for remote clients, an **Ask** mode with VS Code approval prompts, workspace confinement, secret scrubbing, MCP tool annotations and an audit log.
+- **Project memory.** Context, decisions and task checklists persist across chats.
+- **Two ways to run:** a VS Code / Antigravity extension with a Control Center UI, or a standalone CLI (HTTP or stdio).
+
+## Quick start
+
+**Requirements:** Node.js 20+, VS Code or Antigravity. Optional: [ffmpeg](https://ffmpeg.org/download.html) for large media, [uv](https://docs.astral.sh/uv/) for Python-based add-ons such as Serena.
+
+```bash
+git clone <this repository>
+cd ai-mcp-bridge
+npm install
+npm run ext:package        # creates extension/ai-mcp-bridge-<version>.vsix
+```
+
+1. Install the `.vsix` (Extensions view → `…` → *Install from VSIX*).
+2. Open your project folder.
+3. Open **AI MCP Bridge → Control Center** in the activity bar. The server starts automatically.
+
+## Connect your AI
+
+### ChatGPT, Claude.ai and other web apps (remote)
+
+Web apps need a public **https** URL. Expose the local port with a tunnel you control. Example with [FRP](https://github.com/fatedier/frp):
+
+```toml
+# frpc.toml (client on your PC)
+serverAddr = "<your VPS IP>"
+serverPort = 7000
+auth.method = "token"
+auth.token = "<frp token>"        # must match frps; never commit it
+
+[[proxies]]
+name = "ai-mcp"
+type = "http"
+localPort = 37190
+customDomains = ["mcp.example.com"]
+```
+
+Put TLS in front of `frps`, for example with Coolify or Traefik. Cloudflare Tunnel, Tailscale Funnel and ngrok work too.
+
+1. Save the public URL in the Control Center (for example `https://mcp.example.com`).
+2. In the AI app, add a custom connector with URL `https://mcp.example.com/mcp` and choose **OAuth**.
+3. Approve it on the consent page by pasting the token shown in the Control Center.
+
+### Claude Code, Cursor, Codex and other local clients
+
+Click **Copy Client JSON** in the Control Center, or point the client at `http://127.0.0.1:<port>/mcp` with the header `Authorization: Bearer <token>`. Stdio clients can run the CLI directly (see [Standalone CLI](#standalone-cli)).
+
+### First message to try
+
+> Run `bridge_health`, then read the project and tell me how to run its tests.
+
+## Tools
 
 | Group | Tools |
 | --- | --- |
 | Explore & read | `list_dir`, `read_file`, `read_files`, `glob_files`, `search_file`, `file_outline`, `read_symbol` |
-| Media | `read_image` (one or up to 8 images per call), `read_audio`, `read_video`. Any file size: with ffmpeg installed the bridge downscales images, encodes long audio as compact speech windows and turns video into a contact-sheet overview, keyframes or a clip that fits the size you ask for. |
 | Edit & filesystem | `edit_file`, `edit_lines`, `write_file`, `apply_patch`, `undo_edit`, `create_file`, `move_path`, `delete_file`, `create_directory`, `delete_directory` |
-| Semantic code | `find_symbol`, `find_referencing_symbols`, `replace_symbol_body`, `insert_after_symbol`, `insert_before_symbol`, `rename_symbol` |
+| Semantic code (TS/JS) | `find_symbol`, `find_referencing_symbols`, `replace_symbol_body`, `insert_after_symbol`, `insert_before_symbol`, `rename_symbol` |
 | Execution | `run_command`, `start_process`, `wait_for`, `read_process_output`, `wait_for_process`, `send_process_input`, `stop_process`, `list_processes`, `read_terminal`, `run_tests` |
 | Diagnostics & LSP | `get_diagnostics`, `lsp_document_symbols`, `lsp_go_to_definition`, `lsp_find_references`, `lsp_hover` |
 | Git | `git_status`, `git_branch`, `git_diff`, `git_log`, `git_show`, `git_staged_diff`, `git_stage`, `git_commit` |
+| Media | `read_image`, `read_audio`, `read_video` |
 | Memory & context | `get_project_context`, `update_project_context`, `add_project_decision`, `manage_tasks`, `get_workspace_info`, `get_active_editor` |
-| Environment | `bridge_health` (self-test), `list_local_servers`, `http_request` (localhost only), `get_environment` |
+| Environment | `bridge_health`, `list_local_servers`, `http_request` (localhost only), `get_environment` |
 | Skills | `load_skill`, `get_skill` |
-| Local MCP Hub | `discover_local_mcps`, `list_local_mcp_tools`, `call_local_mcp_tool` (shown only when the Hub has servers) |
+| Local MCP Hub | `discover_local_mcps`, `list_local_mcp_tools`, `call_local_mcp_tool` (only shown when the Hub has servers) |
 
 Resources: `bridge://workspace/overview`, `bridge://workspace/context`.
 
-Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`, `openWorldHint`), so clients like ChatGPT can skip confirmations for reads and ask for deletes or shell commands. `undo_edit` reverts whole operations, multi-file patches, deletes and moves included.
+Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`, `openWorldHint`), so clients can skip confirmations for reads and ask before deletes or shell commands. There is deliberately no internet fetch tool: web AIs already have their own browsing, and `http_request` only reaches localhost.
 
-### Keeping a web AI working (no auto-resume)
+### Keeping a web AI working
 
-Web chat apps never wake up after their reply ends. The bridge works around that from both sides: `wait_for` blocks on the server (no tokens spent) until a process exits or prints a pattern, a port opens, a localhost URL answers or a file appears, for up to 120 s per call, and then tells the model to call it again. The server instructions tell the model to stay in its turn and loop `wait_for` until the job is done.
+Web chat apps don't resume after their reply ends, so "start the build and check back later" silently stops. The bridge handles this from both sides:
 
-### Local MCP Hub and Serena
+- **Server side:** `wait_for` waits up to 120 s per call for a process to exit or print a pattern, a port to open, a localhost URL to answer or a file to appear. If the job isn't done, the result tells the model to call it again.
+- **Model side:** the server instructions (sent on connect) tell the model to stay in its turn and loop `wait_for` until the work is finished.
 
-Downstream MCP servers you add in the **MCP Hub** tab are not dumped into the tool list. The model sees only the three discovery tools and pulls names and schemas on demand. Any string in a Hub entry can use `${workspaceFolder}`; it is replaced with the open workspace, and the server restarts when the workspace changes. `startupTimeoutSeconds` (default 30, max 600) gives slow servers time to start.
+## Recommended add-ons (Local MCP Hub)
 
-[Serena](https://github.com/oraios/serena) (GPL-3.0, runs as a separate process, not bundled) adds language-server code intelligence for 30+ languages. With [uv](https://docs.astral.sh/uv/) installed, add:
+The bridge stays small on purpose. Anything else can be plugged into the **MCP Hub** tab of the Control Center using the same JSON format as Claude Desktop or Cursor. Nothing is installed or enabled unless you add it.
+
+The AI never receives the Hub's tools up front. It calls `discover_local_mcps`, lists tool names with `list_local_mcp_tools` (`namesOnly: true`), fetches one schema, then runs `call_local_mcp_tool`. A server with 100 tools costs almost nothing until it is used.
+
+Hub entries support two extras:
+
+- **`${workspaceFolder}`** in `command`, `args`, `env`, `cwd` or `url` is replaced with the open workspace. The server restarts when the workspace changes.
+- **`startupTimeoutSeconds`** (default 30, max 600) gives slow servers time to install and start.
+
+### Serena: code intelligence for 30+ languages
+
+[**Serena**](https://github.com/oraios/serena) wraps real language servers (Python, Go, Rust, Java, C#, C/C++, PHP, Ruby, Kotlin and more) and adds symbol search, references, safe renames and symbol-level edits. The bridge's built-in semantic tools cover TypeScript/JavaScript; Serena covers the rest. Requires [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
 ```json
 "serena": {
   "command": "uvx",
-  "args": ["--python", "3.12", "--from", "git+https://github.com/oraios/serena", "serena", "start-mcp-server",
-           "--context", "ide", "--project", "${workspaceFolder}", "--agent-interface", "tools",
-           "--enable-web-dashboard", "false", "--open-web-dashboard", "false"],
+  "args": [
+    "-p", "3.13", "--from", "serena-agent",
+    "serena", "start-mcp-server",
+    "--context", "ide",
+    "--project", "${workspaceFolder}",
+    "--agent-interface", "tools",
+    "--enable-web-dashboard", "false",
+    "--open-web-dashboard", "false"
+  ],
   "startupTimeoutSeconds": 300
 }
 ```
 
-Use `"uv", ["run", "--python", "3.12", "--directory", "<path to a serena clone>", "serena", "start-mcp-server", ...]` to run a local clone instead. The `ide` context hides Serena's file and shell tools, which the bridge already provides, and `--agent-interface tools` exposes one tool per operation (22 tools) instead of a Python REPL. The first start downloads dependencies and can take a few minutes.
+- `uvx … --from serena-agent` runs the latest release from PyPI, the same way `npx -y` runs an npm package. To track the development branch instead, use `--from git+https://github.com/oraios/serena`.
+- `--context ide` hides Serena's file and shell tools, which the bridge already provides.
+- `--agent-interface tools` exposes one MCP tool per operation instead of a Python REPL.
+- The first start downloads dependencies and language servers and can take a few minutes.
 
-## Security model
+Serena is GPL-3.0 and runs as its own process; it is not bundled with this MIT project.
 
-Anyone who can call this server can run code on your machine, so the bridge layers several controls.
+### Chrome DevTools MCP: drive and inspect a browser
+
+[**Chrome DevTools MCP**](https://github.com/ChromeDevTools/chrome-devtools-mcp) lets the AI open pages, click, fill forms, read the console and network, take screenshots and run performance traces.
+
+```json
+"chrome-devtools": {
+  "command": "npx",
+  "args": ["-y", "chrome-devtools-mcp@latest"]
+}
+```
+
+On Windows use `"command": "cmd.exe"` and put `"/c", "npx"` at the start of `args`. To attach to a Chrome you started with `--remote-debugging-port=9222`, add `"--browserUrl", "http://localhost:9222"`.
+
+Have a favourite MCP server that works well through the Hub? Open a pull request to add it here.
+
+## Security
+
+Anyone who can call this server can run code on your machine, so several layers are on by default.
 
 **Authentication**
-- **OAuth 2.1 (recommended for ChatGPT and Claude.ai).** The client registers itself, you approve it on a consent page by pasting the bridge token, and the client then gets its own access and refresh tokens. PKCE (S256) is required, redirect URIs are locked to what the client registered, and refresh tokens rotate. Tokens are stored as SHA-256 hashes. You can see and revoke each client in the Control Center.
-- **Bearer token** (`Authorization: Bearer aimcp_...`) for CLI and desktop clients.
-- **Token in the URL** (`?token=`) only for clients that can't use either of the above. It can be turned off, and you should turn it off once you use OAuth, because proxies log URLs.
-- **Rotate** creates a new master token and disconnects every client, OAuth ones included.
-- Wrong credentials are rate limited. Valid credentials are never blocked, so nobody can lock you out.
+- **OAuth 2.1** (recommended for web apps): dynamic client registration, PKCE (S256), redirect URIs locked to registration, rotating refresh tokens, SHA-256-hashed storage, per-client revoke in the Control Center.
+- **Bearer token** (`Authorization: Bearer aimcp_…`) for local clients.
+- **Token in the URL** (`?token=`) only for clients that support neither. Turn it off once you use OAuth, because proxies log URLs.
+- **Rotate** issues a new master token and disconnects every client.
+- Failed attempts are rate limited; valid credentials are never locked out.
 
 **Permission modes**
 
 | Mode | Behaviour |
 | --- | --- |
 | `turbo` | Fully autonomous: every enabled tool runs without asking. |
-| `ask` (extension default) | Reads and normal edits run on their own. Shell commands (except safe ones like `git status` or `npm test`), deletes, moves, sensitive files and tools set to "needs approval" show a VS Code prompt: **Allow / Allow for session / Deny**. No answer in 2 minutes counts as Deny. |
-| `strict` | Only non-risky operations of tools set to always-allow. Risky actions are refused. |
+| `ask` (extension default) | Reads and normal edits run freely. Shell commands (except safe ones like `git status`, `npm test`), deletes, moves, sensitive files and tools set to "needs approval" show a VS Code prompt: **Allow / Allow for session / Deny**. No answer in 2 minutes means Deny. |
+| `strict` | Only non-risky operations of always-allowed tools. |
 | `read-only` | Read and inspect tools only. |
 
 **Other guards**
-- Every path is confined to the open workspace folders. With no folder open the extension exposes nothing, never your home directory.
-- Sensitive files (`.env`, keys, credentials) need permission to read or write. `.git` and `node_modules` can't be deleted.
-- Command tripwires block environment dumps, encoded payloads, cloud metadata endpoints and access to the bridge's own credential files. These catch obvious mistakes and prompt injection; they are not a sandbox. The permission mode is the real boundary.
-- Command output is scrubbed for secrets. Every tool call goes to the audit log (Activity tab).
-- The unauthenticated `/health` endpoint returns only `{status, name}`.
+- All paths are confined to the open workspace folders. With no folder open, nothing is exposed.
+- Sensitive files (`.env`, keys, credentials) need permission. `.git` and `node_modules` can't be deleted.
+- Command tripwires block environment dumps, encoded payloads, cloud metadata endpoints and access to the bridge's own credentials. They catch mistakes and prompt injection; the permission mode is the real boundary.
+- Command output is scrubbed for secrets, and every tool call is written to the audit log (Activity tab).
 
-## Quick start (extension)
-
-```bash
-npm install
-npm run ext:package      # builds extension/ai-mcp-bridge-<version>.vsix
-```
-
-Install the VSIX in VS Code or Antigravity, open a project folder, and open **AI MCP Bridge → Control Center**.
-
-### Connect ChatGPT or Claude.ai (remote)
-1. Expose the local port through your tunnel. Example FRP client config:
-   ```toml
-   serverAddr = "<your VPS IP>"
-   serverPort = 7000
-   auth.method = "token"
-   auth.token = "<frp token>"          # must match frps; never commit it
-
-   [[proxies]]
-   name = "ai-mcp"
-   type = "http"
-   localPort = 37190
-   customDomains = ["mcp.example.com"]
-   ```
-   Put TLS (https) in front of frps, for example with Coolify/Traefik. Remote AI apps require https.
-2. Save the public URL in the Control Center (`https://mcp.example.com`).
-3. In the AI app, add a custom connector with the URL `https://mcp.example.com/mcp` and choose OAuth. Approve it on the consent page by pasting the token from the Control Center.
-
-### Local clients (Claude Code, Cursor, etc.)
-Use **Copy Client JSON** or point the client at `http://127.0.0.1:<port>/mcp` with `Authorization: Bearer <token>`.
+Found a vulnerability? Please follow [SECURITY.md](SECURITY.md) instead of opening a public issue.
 
 ## Standalone CLI
 
 ```bash
 npm run build
-node dist/index.js --http --port 3917 --workspace D:\my\project --mode ask
-node dist/index.js --stdio --workspace D:\my\project
+node dist/index.js --http --port 3917 --workspace /path/to/project --mode ask
+node dist/index.js --stdio --workspace /path/to/project
 ```
 
 | Option | Meaning |
@@ -122,30 +212,54 @@ node dist/index.js --stdio --workspace D:\my\project
 | `--http` / `--stdio` | Transport (default http) |
 | `--port`, `--host` | Bind address (default `127.0.0.1:3917`) |
 | `--workspace <dir>` | Workspace root (repeatable) |
-| `--mode` | `turbo` \| `ask` \| `strict` \| `read-only`. With no IDE to answer prompts, `ask` denies risky actions. |
-| `--token`, `--no-auth`, `--data-dir` | Auth and storage |
+| `--mode` | `turbo` \| `ask` \| `strict` \| `read-only`. Without an IDE to answer prompts, `ask` denies risky actions. |
+| `--token`, `--no-auth`, `--data-dir` | Authentication and storage |
 
-The token is stored in `<data-dir>/auth-token`. Logs only show a masked prefix.
+The token is stored in `<data-dir>/auth-token`; logs show only a masked prefix. Set `AI_BRIDGE_MAX_MEDIA_BYTES` to change the largest media file accepted (default 4 GB).
+
+## FAQ
+
+**Can ChatGPT edit files on my computer?**
+Yes. Add the bridge as a custom MCP connector in ChatGPT (developer mode) through an https tunnel, approve it with OAuth, and ChatGPT can read, edit and run code in the folder you opened, within the permission mode you chose.
+
+**How is this different from Claude Code or Codex?**
+Those are agents with their own model. This is the workspace half only: you bring the model, in whichever chat app you prefer, including ones with no local agent of their own.
+
+**Is it safe to expose to the internet?**
+The server itself only listens on localhost. Expose it through a tunnel with https, use OAuth, and keep `ask` mode on if you want to approve shell commands and deletes yourself.
+
+**Does it need ffmpeg?**
+Only for large or unusual media. Small PNG/JPEG/WebP/GIF images, short audio and small MP4 clips work without it. `bridge_health` tells the AI what is available.
+
+**Which languages get semantic code tools?**
+TypeScript and JavaScript out of the box. Add [Serena](#serena-code-intelligence-for-30-languages) through the Hub for most other languages.
+
+**Why doesn't the AI see all my Hub tools?**
+By design. Large tool lists waste context and confuse models, so Hub tools are discovered on demand.
 
 ## Development
 
 ```bash
 npm run typecheck
-npm test                 # full end-to-end suites (MCP, OAuth, permissions, hub, stdio)
+npm test                 # end-to-end suites: MCP, OAuth, permissions, hub, media, undo, stdio
 npm run ext:build        # bundle the extension only
 ```
 
-Source layout:
-
 ```
 src/
-  auth/        master token, OAuth 2.1 server + persistent store, rate limiter
-  core/        AppServices container, errors, shared HTTP helpers
-  mcp/         server/transport, agent instructions, tool groups (workspace, edit, git,
-               context, execution, lsp, semantic, media, skills, discovery), toolRuntime
-  security/    permission modes, workspace confinement, sensitive paths, tool levels
-  execution/   command policy/runner, processes, tests, localhost http client
-  workspace/   filesystem, editing, search, glob, outline
+  auth/        master token, OAuth 2.1 server and store, rate limiter
+  core/        service container, errors, HTTP helpers, per-call context
+  mcp/         server and transports, agent playbook, tool groups, annotations
+  media/       ffmpeg helpers for images, audio and video
+  security/    permission modes, workspace confinement, sensitive paths, tool effects
+  execution/   command policy and runner, processes, tests, localhost HTTP
+  workspace/   filesystem, editing and undo history, search, glob, outline
   hub/         Local MCP Hub (downstream MCP servers)
   extension/   VS Code controller and Control Center webview
 ```
+
+Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+[MIT](LICENSE). Add-ons you connect through the Hub keep their own licenses.

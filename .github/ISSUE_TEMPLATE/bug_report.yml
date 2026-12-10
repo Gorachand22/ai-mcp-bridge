@@ -1,0 +1,35 @@
+name: Bug report
+description: Something doesn't work as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: health
+    attributes:
+      label: bridge_health output
+      description: Ask your AI to run `bridge_health` and paste the result. Remove anything private.
+      render: json
+  - type: dropdown
+    id: client
+    attributes:
+      label: AI client
+      options: [ChatGPT, Claude.ai, Gemini, Claude Code, Cursor, Codex, Other]
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      placeholder: "Windows 11, VS Code 1.95, extension 1.1.0"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant lines from the Activity tab or CLI output. Never paste tokens.
+      render: text

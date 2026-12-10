@@ -480,7 +480,7 @@ export class McpHubManager extends EventEmitter {
 
   /**
    * Primary workspace root, substituted for ${workspaceFolder} in command/args/env/cwd/url so a
-   * downstream server (e.g. Serena) always works on the folder that is open in the IDE.
+   * downstream server always works on the folder that is open in the IDE.
    */
   setWorkspaceRoot(root: string | undefined): void {
     if (this.workspaceRoot === root) return;
