@@ -128,6 +128,14 @@ export class BridgeExtensionController {
         auth: this.services.auth,
         requireAuth,
         allowQueryToken: cfg.get<boolean>("allowQueryToken", true),
+        trustedHosts: () => {
+          const raw = vscode.workspace.getConfiguration("aiMcpBridge").get<string>("publicBaseUrl", "");
+          try {
+            return raw ? [new URL(raw).hostname] : [];
+          } catch {
+            return [];
+          }
+        },
       });
     } catch (err: unknown) {
       this.lastError = err instanceof Error ? err.message : String(err);

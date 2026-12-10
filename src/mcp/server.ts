@@ -49,6 +49,33 @@ export interface McpServerOptions {
   requireAuth: boolean;
   /** Accept `?access_token=` style URLs (for clients that cannot send headers). Default true. */
   allowQueryToken?: boolean;
+  /**
+   * Extra Host names accepted when authentication is off (e.g. the public tunnel host).
+   * Loopback names are always accepted.
+   */
+  trustedHosts?: () => string[];
+}
+
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+
+/** Hostname from a Host header, without port; lowercase. */
+export function hostnameOf(hostHeader: string | undefined): string {
+  if (!hostHeader) return "";
+  const h = hostHeader.trim().toLowerCase();
+  if (h.startsWith("[")) return h.slice(0, h.indexOf("]") + 1);
+  return h.split(":")[0] ?? "";
+}
+
+/**
+ * DNS-rebinding guard: a web page can point its own domain at 127.0.0.1 and make the
+ * browser talk to this server. With authentication on, it still has no token; with it off,
+ * only requests addressed to loopback or a configured trusted host are served.
+ */
+export function isAllowedHost(hostHeader: string | undefined, trusted: string[]): boolean {
+  const name = hostnameOf(hostHeader);
+  if (!name) return false;
+  if (LOOPBACK_HOSTS.has(name) || name.endsWith(".localhost")) return true;
+  return trusted.some((t) => t.toLowerCase() === name);
 }
 
 export function createBridgeMcpServer(
@@ -320,6 +347,11 @@ export async function startMcpHttpServer(options: McpServerOptions): Promise<Mcp
     }
 
     const url = new URL(req.url ?? "/", `http://${host}`);
+    if (!requireAuth && url.pathname !== "/health" && !isAllowedHost(req.headers.host, options.trustedHosts?.() ?? [])) {
+      res.writeHead(403, { "Content-Type": "text/plain" });
+      res.end("Forbidden host. With authentication off, only localhost or the configured public URL is accepted.");
+      return;
+    }
     try {
       if (url.pathname === "/health") {
         // Unauthenticated liveness probe: reveal nothing about the workspace.

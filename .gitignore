@@ -22,3 +22,6 @@ Thumbs.db
 
 # Serena per-project cache/memories (downstream Hub MCP)
 .serena/
+
+# Local UI previews
+.preview/

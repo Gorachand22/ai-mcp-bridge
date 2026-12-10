@@ -225,6 +225,8 @@ Anyone who can call this server can run code on your machine, so several layers 
 - Sensitive files (`.env`, keys, credentials) need permission. `.git` and `node_modules` can't be deleted.
 - Command tripwires block environment dumps, encoded payloads, cloud metadata endpoints and access to the bridge's own credentials. They catch mistakes and prompt injection; the permission mode is the real boundary.
 - Command output is scrubbed for secrets, and every tool call is written to the audit log (Activity tab).
+- DNS-rebinding guard: with authentication turned off, only requests addressed to localhost or your saved public URL are served, so a web page can't drive the bridge through your browser.
+- The Control Center never shows the token in URLs; copy buttons add it only when you ask.
 
 Found a vulnerability? Please follow [SECURITY.md](SECURITY.md) instead of opening a public issue.
 

@@ -426,7 +426,11 @@ export interface EditOperationSummary {
 export class EditHistoryStore {
   private readonly stack: EditSnapshot[] = [];
 
-  constructor(private readonly maxOperations = 50) {}
+  constructor(
+    private readonly maxOperations = 50,
+    /** Approximate memory budget for saved content (UTF-16 bytes). */
+    private readonly maxBytes = 128 * 1024 * 1024
+  ) {}
 
   private normalizePathKey(filePath: string): string {
     const unified = toSlash(filePath);
@@ -445,13 +449,27 @@ export class EditHistoryStore {
     this.trim();
   }
 
+  /**
+   * Keeps at most maxOperations operations and maxBytes of saved file content, dropping the
+   * oldest operations first (the newest one is always kept so the last change stays undoable).
+   */
   private trim(): void {
-    const ids = [...new Set(this.stack.map((s) => s.groupId))];
-    const excess = ids.length - this.maxOperations;
-    if (excess <= 0) return;
-    const drop = new Set(ids.slice(0, excess));
+    const ids = [...new Set(this.stack.map((s) => s.groupId!))];
+    const drop = new Set(ids.slice(0, Math.max(0, ids.length - this.maxOperations)));
+    const bytesById = new Map<string, number>();
+    for (const s of this.stack) {
+      bytesById.set(s.groupId!, (bytesById.get(s.groupId!) ?? 0) + (s.previousContent?.length ?? 0) * 2);
+    }
+    let total = [...bytesById.entries()].filter(([id]) => !drop.has(id)).reduce((a, [, b]) => a + b, 0);
+    for (const id of ids.slice(0, -1)) {
+      if (total <= this.maxBytes) break;
+      if (drop.has(id)) continue;
+      drop.add(id);
+      total -= bytesById.get(id) ?? 0;
+    }
+    if (!drop.size) return;
     for (let i = this.stack.length - 1; i >= 0; i--) {
-      if (drop.has(this.stack[i]!.groupId)) this.stack.splice(i, 1);
+      if (drop.has(this.stack[i]!.groupId!)) this.stack.splice(i, 1);
     }
   }
 

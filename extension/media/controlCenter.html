@@ -1,205 +1,257 @@
-  <div class="ambient-bg">
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <linearGradient id="g-brand" x1="0" y1="0" x2="1" y2="1">
+        <stop offset="0" stop-color="#a78bfa" />
+        <stop offset="1" stop-color="#38bdf8" />
+      </linearGradient>
+    </defs>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M5 15V6.5A2.5 2.5 0 0 1 7.5 4H15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.2 4.2L19 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
+    <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M10.6 5.6A9.7 9.7 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-2.9 3.7M6.3 7.3A16.6 16.6 0 0 0 2.5 12s3.5 6.5 9.5 6.5a9.4 9.4 0 0 0 4.4-1.1" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2M3 3l18 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.3-4.9L4 8M4 4v4h4M4 13a8 8 0 0 0 14.3 4.9L20 16m0 4v-4h-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="currentColor"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v4.5A1.5 1.5 0 0 1 16.5 20h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M11 12l8-8m-3 3l2.5 2.5M14 9l2 2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.1-7.5 9.5-4.3-1.4-7.5-4.9-7.5-9.5V6z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+    <symbol id="i-hub" viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.6" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="5" cy="6" r="2" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="19" cy="6" r="2" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="5" cy="18" r="2" fill="none" stroke="currentColor" stroke-width="1.6"/><circle cx="19" cy="18" r="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M6.6 7.3l3.4 2.9m4-0l3.4-2.9M6.6 16.7l3.4-2.9m4 0l3.4 2.9" stroke="currentColor" stroke-width="1.6"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4.5h6V7m-8.5 0l1 12.5A1.5 1.5 0 0 0 9 21h6a1.5 1.5 0 0 0 1.5-1.5l1-12.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+    <symbol id="i-logo" viewBox="0 0 32 32"><path d="M9 11.5a7 7 0 0 1 14 0v3.5M9 20.5a7 7 0 0 0 14 0V17" fill="none" stroke="url(#g-brand)" stroke-width="2.6" stroke-linecap="round"/><circle cx="9" cy="16" r="2.6" fill="url(#g-brand)"/><circle cx="23" cy="16" r="2.6" fill="url(#g-brand)"/><path d="M11.6 16h8.8" stroke="url(#g-brand)" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="2 2.4"/></symbol>
+  </svg>
+
+  <div class="ambient-bg" aria-hidden="true">
     <div class="orb orb-1"></div>
     <div class="orb orb-2"></div>
     <div class="orb orb-3"></div>
+    <div class="grain"></div>
   </div>
 
   <div class="shell">
-    <div class="glass">
-      <div class="row between" style="margin-bottom:8px">
-        <div class="row">
-          <span class="brand-title">AI MCP Bridge</span>
-          <span class="pill-badge"><span id="statusDot" class="dot"></span><span id="statusLabel">Stopped</span></span>
-        </div>
-        <div class="row">
-          <button id="btnStartStop" class="primary sm">Start</button>
-          <button id="btnRestart" class="sm">Restart</button>
-          <button id="btnOpenTab" class="sm" title="Open in Editor Tab">Tab</button>
-        </div>
-      </div>
+    <header class="glass hero">
       <div class="row between">
-        <span class="pill-badge" id="workspaceBadge">Workspace: -</span>
-        <span class="pill-badge" id="exposedBadge">0 tools exposed</span>
+        <div class="row brand">
+          <svg class="logo"><use href="#i-logo"/></svg>
+          <div>
+            <div class="brand-title">AI MCP Bridge</div>
+            <div class="brand-sub">Local agent workspace for web AIs</div>
+          </div>
+        </div>
+        <div class="row">
+          <span class="pill-badge status-pill"><span id="statusDot" class="dot"></span><span id="statusLabel">Stopped</span></span>
+        </div>
       </div>
-    </div>
 
-    <div id="errorBanner" class="err-banner hidden"></div>
+      <div class="stats">
+        <div class="stat"><span class="stat-value" id="exposedBadge">0</span><span class="stat-label">tools exposed</span></div>
+        <div class="stat"><span class="stat-value" id="statHub">0</span><span class="stat-label">hub servers</span></div>
+        <div class="stat"><span class="stat-value" id="statOauth">0</span><span class="stat-label">oauth clients</span></div>
+        <div class="stat"><span class="stat-value stat-mode" id="statMode">-</span><span class="stat-label">mode</span></div>
+      </div>
 
-    <div class="tabs">
-      <button class="tab-btn active" data-tab="connect">Connect</button>
-      <button class="tab-btn" data-tab="tools">Tools</button>
-      <button class="tab-btn" data-tab="hub">MCP Hub</button>
-      <button class="tab-btn" data-tab="skills">Skills</button>
-      <button class="tab-btn" data-tab="activity">Activity</button>
-    </div>
+      <div class="row between hero-foot">
+        <span class="pill-badge ws-pill" id="workspaceBadge" title="Workspace">Workspace: -</span>
+        <div class="row">
+          <button id="btnStartStop" class="primary sm"><svg class="ic"><use href="#i-play"/></svg><span>Start</span></button>
+          <button id="btnRestart" class="sm" title="Restart server"><svg class="ic"><use href="#i-refresh"/></svg><span>Restart</span></button>
+          <button id="btnOpenTab" class="sm icon-only" title="Open in editor tab" aria-label="Open in editor tab"><svg class="ic"><use href="#i-external"/></svg></button>
+        </div>
+      </div>
+    </header>
+
+    <div id="errorBanner" class="err-banner hidden" role="alert"></div>
+
+    <nav class="tabs" role="tablist">
+      <span class="tab-indicator" id="tabIndicator" aria-hidden="true"></span>
+      <button class="tab-btn active" data-tab="connect" role="tab">Connect</button>
+      <button class="tab-btn" data-tab="tools" role="tab">Tools</button>
+      <button class="tab-btn" data-tab="hub" role="tab">MCP Hub</button>
+      <button class="tab-btn" data-tab="skills" role="tab">Skills</button>
+      <button class="tab-btn" data-tab="activity" role="tab">Activity</button>
+    </nav>
 
     <!-- TAB 1: CONNECT -->
-    <div id="tab-connect">
+    <section id="tab-connect" class="panel">
       <div class="glass">
-        <div class="card-title">Endpoints &amp; Remote Access</div>
-        <div class="muted" style="margin-bottom:6px">Local HTTP endpoint (connect via your preferred tunnel or reverse proxy):</div>
-        <div class="mono-box" id="localUrlBox">-</div>
-        <div class="row" style="margin-bottom:10px">
-          <button class="sm copy-btn" id="copyLocalUrl">Copy Local URL</button>
-          <button class="sm copy-btn" id="copyLocalWithToken">Copy Local + Token</button>
-          <button class="sm copy-btn" id="copyClientJson">Copy Client JSON</button>
+        <div class="card-title"><svg class="ic ic-title"><use href="#i-link"/></svg>Endpoints</div>
+        <label class="field">Local endpoint</label>
+        <div class="mono-field">
+          <span class="mono-text" id="localUrlBox">-</span>
+          <button class="icon-btn copy-icon" id="copyLocalUrl" title="Copy local URL" aria-label="Copy local URL"><svg class="ic"><use href="#i-copy"/></svg></button>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <button class="sm" id="copyLocalWithToken"><svg class="ic"><use href="#i-key"/></svg>Copy URL + token</button>
+          <button class="sm" id="copyClientJson"><svg class="ic"><use href="#i-copy"/></svg>Copy client JSON</button>
         </div>
 
-        <label class="field">Public Endpoint URL (Optional)</label>
+        <label class="field">Public URL <span class="muted">(your tunnel, optional)</span></label>
         <div class="row nowrap">
           <input id="publicUrlInput" type="text" placeholder="https://mcp.yourdomain.com" style="flex:1" />
           <button id="savePublicUrl" class="sm primary">Save</button>
         </div>
         <div id="publicUrlSection" class="hidden" style="margin-top:9px">
-          <div id="httpWarnTip" class="muted hidden" style="color:#fbbf24;margin-bottom:6px">
-            Remote AI clients (ChatGPT / Claude) require <strong>https://</strong> rather than http://.
+          <div id="httpWarnTip" class="tip-warn hidden">
+            Remote AI apps (ChatGPT, Claude.ai) need <strong>https://</strong>, not http://.
           </div>
-          <div class="mono-box" id="publicUrlBox">-</div>
-          <div class="row">
-            <button class="sm primary copy-btn" id="copyPublicWithToken">Copy Public + Token</button>
-            <button class="sm copy-btn" id="copyPublicUrl">Copy Public Base</button>
+          <label class="field">Connector URL for ChatGPT / Claude.ai</label>
+          <div class="mono-field">
+            <span class="mono-text" id="publicUrlBox">-</span>
+            <button class="icon-btn copy-icon" id="copyPublicUrl" title="Copy connector URL (OAuth)" aria-label="Copy connector URL"><svg class="ic"><use href="#i-copy"/></svg></button>
+          </div>
+          <div class="row" style="margin-top:8px">
+            <button class="sm" id="copyPublicWithToken"><svg class="ic"><use href="#i-key"/></svg>Copy URL + token</button>
+            <span class="muted">Prefer OAuth: add the URL above as a connector and approve it.</span>
           </div>
         </div>
       </div>
 
       <div class="glass">
-        <div class="card-title">Security &amp; Server Controls</div>
-        <div class="row between" style="margin-bottom:10px">
-          <span class="muted" style="color:var(--text);font-weight:600">Permission Mode</span>
-          <div class="pill-group" id="modePills">
+        <div class="card-title"><svg class="ic ic-title"><use href="#i-shield"/></svg>Security</div>
+        <div class="row between" style="margin-bottom:6px">
+          <span class="label-strong">Permission mode</span>
+          <div class="segmented" id="modePills">
             <button class="pill" data-mode="turbo">Turbo</button>
             <button class="pill" data-mode="ask">Ask</button>
             <button class="pill" data-mode="strict">Strict</button>
-            <button class="pill" data-mode="read-only">Read-Only</button>
+            <button class="pill" data-mode="read-only">Read-only</button>
           </div>
         </div>
-        <div class="muted" id="modeHint" style="margin:-4px 0 10px"></div>
-        <div class="row between" style="margin-bottom:10px">
+        <div class="muted mode-hint" id="modeHint"></div>
+
+        <label class="field">Access token</label>
+        <div class="mono-field token-field">
+          <input id="tokenInput" type="password" readonly aria-label="Access token" />
+          <button class="icon-btn" id="toggleTokenVis" title="Show token" aria-label="Show token"><svg class="ic"><use href="#i-eye"/></svg></button>
+          <button class="icon-btn copy-icon" id="copyToken" title="Copy token" aria-label="Copy token"><svg class="ic"><use href="#i-copy"/></svg></button>
+          <button class="icon-btn danger" id="rotateToken" title="Rotate token (disconnects every client)" aria-label="Rotate token"><svg class="ic"><use href="#i-refresh"/></svg></button>
+        </div>
+        <div class="muted" style="margin-top:6px">Rotating creates a new token and disconnects every client, OAuth ones included.</div>
+
+        <div class="setting-row">
           <div>
-            <label class="field" style="margin-top:0">HTTP Port</label>
-            <div class="row nowrap">
-              <input id="portInput" type="number" min="1" max="65535" style="width:96px" />
-              <button id="savePort" class="sm">Apply</button>
-            </div>
+            <div class="label-strong">Require authentication</div>
+            <div class="muted">Keep on. Off means anyone who reaches the port can use the bridge.</div>
           </div>
-          <div style="text-align:right">
-            <label class="field" style="margin-top:0">Require Auth Token</label>
-            <label class="switch">
-              <input id="authToggle" type="checkbox" />
-              <span class="slider"></span>
-            </label>
-          </div>
+          <label class="switch"><input id="authToggle" type="checkbox" /><span class="slider"></span></label>
         </div>
-        <label class="field">Bearer / Query Auth Token</label>
-        <div class="row nowrap">
-          <input id="tokenInput" type="password" readonly style="flex:1" />
-          <button id="toggleTokenVis" class="sm">Show</button>
-          <button id="copyToken" class="sm copy-btn">Copy</button>
-          <button id="rotateToken" class="sm danger">Rotate</button>
-        </div>
-        <div class="muted" style="margin-top:6px">Rotate also disconnects every OAuth client below.</div>
-        <div class="row between" style="margin-top:10px">
+        <div class="setting-row">
           <div>
-            <span class="muted" style="color:var(--text);font-weight:600">Allow token in URL (?token=)</span>
-            <div class="muted">Needed only for clients without OAuth. URLs end up in proxy logs, so prefer OAuth.</div>
+            <div class="label-strong">Allow token in URL (?token=)</div>
+            <div class="muted">Only for clients without OAuth. Proxies log URLs, so prefer OAuth.</div>
           </div>
-          <label class="switch">
-            <input id="queryTokenToggle" type="checkbox" />
-            <span class="slider"></span>
-          </label>
+          <label class="switch"><input id="queryTokenToggle" type="checkbox" /><span class="slider"></span></label>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="label-strong">HTTP port</div>
+            <div class="muted">Local only (127.0.0.1). Your tunnel must point here.</div>
+          </div>
+          <div class="row nowrap">
+            <input id="portInput" type="number" min="1" max="65535" style="width:92px" />
+            <button id="savePort" class="sm">Apply</button>
+          </div>
         </div>
       </div>
 
       <div class="glass">
-        <div class="card-title">Connected OAuth Clients</div>
-        <div class="muted" style="margin-bottom:8px">Apps that connected through the OAuth consent page. Each has its own revocable token.</div>
-        <div id="oauthClientList"></div>
+        <div class="card-title"><svg class="ic ic-title"><use href="#i-key"/></svg>Connected OAuth clients</div>
+        <div class="muted" style="margin-bottom:8px">Apps approved on the consent page. Each has its own revocable token.</div>
+        <div id="oauthClientList" class="list"></div>
       </div>
-    </div>
+    </section>
 
     <!-- TAB 2: BUILT-IN TOOLS -->
-    <div id="tab-tools" class="hidden">
+    <section id="tab-tools" class="panel hidden">
       <div class="glass">
-        <div class="row nowrap" style="margin-bottom:8px">
+        <div class="row nowrap" style="margin-bottom:9px">
           <input id="toolSearch" type="text" placeholder="Filter built-in tools..." style="flex:1" />
-          <button id="enableVisibleTools" class="sm">Enable All</button>
-          <button id="disableVisibleTools" class="sm">Disable All</button>
+          <button id="enableVisibleTools" class="sm">Enable all</button>
+          <button id="disableVisibleTools" class="sm">Disable all</button>
         </div>
         <div id="categoryChips" class="pill-group" style="margin-bottom:9px"></div>
-        <div id="builtinToolList" class="scroll-box"></div>
+        <div id="builtinToolList" class="scroll-box list"></div>
       </div>
-    </div>
+    </section>
 
     <!-- TAB 3: LOCAL MCP HUB -->
-    <div id="tab-hub" class="hidden">
+    <section id="tab-hub" class="panel hidden">
       <div class="glass">
         <div class="row between" style="margin-bottom:6px">
-          <div class="card-title" style="margin:0">Downstream MCP Config</div>
+          <div class="card-title" style="margin:0"><svg class="ic ic-title"><use href="#i-hub"/></svg>Downstream MCP servers</div>
           <div class="row">
-            <button id="importGeminiCfg" class="sm" title="Import from ~/.gemini/config/mcp_config.json">Import Local</button>
-            <button id="refreshAllHub" class="sm">Refresh All</button>
+            <button id="importGeminiCfg" class="sm" title="Import from ~/.gemini/config/mcp_config.json">Import local</button>
+            <button id="refreshAllHub" class="sm"><svg class="ic"><use href="#i-refresh"/></svg>Refresh all</button>
           </div>
         </div>
-        <div class="muted" style="margin-bottom:7px">
-          Paste any standard <code>{"mcpServers": {...}}</code> config. Connected servers are exposed token-efficiently through <code>tool_discovery</code> (3 tools).
+        <div class="muted" style="margin-bottom:8px">
+          Paste a <code>{"mcpServers": {...}}</code> config (Claude Desktop, Cursor and VS Code formats work). The AI discovers these tools on demand through
+          <code>discover_local_mcps</code>, <code>list_local_mcp_tools</code> and <code>call_local_mcp_tool</code>, so they don't fill its context.
+          Use <code>${workspaceFolder}</code> for the open folder.
         </div>
-        <textarea id="hubJsonInput" spellcheck="false" placeholder='{
+        <div class="editor-wrap">
+          <textarea id="hubJsonInput" spellcheck="false" aria-label="Hub config JSON" placeholder='{
   "mcpServers": {
     "server-name": { "command": "npx", "args": ["-y", "..."] }
   }
 }'></textarea>
-        <div class="row between" style="margin-top:8px">
+          <button class="icon-btn copy-icon editor-copy" id="copyHubJson" title="Copy config JSON" aria-label="Copy config JSON"><svg class="ic"><use href="#i-copy"/></svg></button>
+        </div>
+        <div class="row between" style="margin-top:9px">
           <span class="muted" id="hubSummaryText">0 servers connected</span>
-          <button id="saveHubConfig" class="primary sm">Save &amp; Connect</button>
+          <button id="saveHubConfig" class="primary sm">Save &amp; connect</button>
         </div>
       </div>
 
       <div id="hubServersList"></div>
-    </div>
+    </section>
 
     <!-- TAB 4: SKILLS -->
-    <div id="tab-skills" class="hidden">
+    <section id="tab-skills" class="panel hidden">
       <div class="glass">
         <div class="row between" style="margin-bottom:8px">
-          <div class="card-title" style="margin:0">Skill Folders</div>
-          <button id="reloadSkillsBtn" class="xs">Reload</button>
+          <div class="card-title" style="margin:0">Skill folders</div>
+          <button id="reloadSkillsBtn" class="xs"><svg class="ic"><use href="#i-refresh"/></svg>Reload</button>
         </div>
-        <div class="muted" style="margin-bottom:7px;font-size:10.5px">
-          Workspace <code>.agents/skills</code> is auto-detected. Add extra skill directories below; external AIs browse them progressively via <code>load_skill</code> and <code>get_skill</code>.
+        <div class="muted" style="margin-bottom:8px">
+          Workspace <code>.agents/skills</code> is detected automatically. Add more folders below; AIs browse them with <code>load_skill</code> and <code>get_skill</code>.
         </div>
         <div class="row nowrap" style="margin-bottom:8px">
-          <input id="skillRootInput" type="text" style="flex:1" placeholder="Path to skills folder (e.g. C:\Users\...\.gemini\config\skills)" />
+          <input id="skillRootInput" type="text" style="flex:1" placeholder="Path to a skills folder" />
           <button id="addSkillRootBtn" class="primary sm">Add</button>
         </div>
-        <div id="skillRootsList"></div>
+        <div id="skillRootsList" class="list"></div>
       </div>
 
       <div class="glass">
         <div class="row between" style="margin-bottom:8px">
-          <div class="card-title" style="margin:0">Discovered Skills</div>
+          <div class="card-title" style="margin:0">Discovered skills</div>
           <span class="muted" id="skillsSummaryText">0 enabled</span>
         </div>
         <div class="row nowrap" style="margin-bottom:8px">
           <input id="skillSearch" type="text" style="flex:1" placeholder="Search skills..." />
         </div>
-        <div id="skillsList" class="scroll-box"></div>
+        <div id="skillsList" class="scroll-box list"></div>
       </div>
-    </div>
+    </section>
 
     <!-- TAB 5: ACTIVITY -->
-    <div id="tab-activity" class="hidden">
+    <section id="tab-activity" class="panel hidden">
       <div class="glass">
         <div class="row between" style="margin-bottom:8px">
-          <div class="card-title" style="margin:0">Live Request Activity</div>
+          <div class="card-title" style="margin:0">Live activity</div>
           <div class="row">
-            <button id="filterErrorsBtn" class="xs">Errors Only</button>
-            <button id="openDebugLog" class="xs primary">Open .log</button>
-            <button id="copyLogPath" class="xs">Copy Path</button>
-            <button id="clearAudit" class="xs danger">Clear</button>
+            <button id="filterErrorsBtn" class="xs">Errors only</button>
+            <button id="openDebugLog" class="xs"><svg class="ic"><use href="#i-external"/></svg>Open log</button>
+            <button id="copyLogPath" class="xs icon-only" title="Copy log path" aria-label="Copy log path"><svg class="ic"><use href="#i-copy"/></svg></button>
+            <button id="clearAudit" class="xs danger" title="Delete the activity log"><svg class="ic"><use href="#i-trash"/></svg>Clear</button>
           </div>
         </div>
-        <div class="muted" style="margin-bottom:7px;font-size:10.5px" id="debugLogPathLabel">Click any entry to inspect args &amp; response.</div>
-        <div id="auditList" class="scroll-box"></div>
+        <div class="muted path-label" id="debugLogPathLabel">Click an entry to inspect its arguments and response.</div>
+        <div id="auditList" class="scroll-box list"></div>
       </div>
-    </div>
+    </section>
   </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
