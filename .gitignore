@@ -19,3 +19,6 @@ Python/
 .DS_Store
 Thumbs.db
 .vscode/
+
+# Serena per-project cache/memories (downstream Hub MCP)
+.serena/
