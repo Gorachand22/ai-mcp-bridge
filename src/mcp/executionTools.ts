@@ -30,7 +30,7 @@ function registerRunCommand(server: McpServer, ctx: ToolHandlersContext): void {
   server.registerTool(
     "run_command",
     {
-      description: "Run a shell command (Windows: cmd.exe; shell='powershell.exe' for PowerShell). background_after_ms turns a long run into a managed process.",
+      description: "Run a shell command (Windows: cmd.exe; shell='powershell.exe' runs PowerShell 7 when installed, so && works). background_after_ms turns a long run into a managed process.",
       inputSchema: {
         command: z.string().describe("Shell command to execute"),
         cwd: z.string().optional().describe("Workspace-relative working directory"),

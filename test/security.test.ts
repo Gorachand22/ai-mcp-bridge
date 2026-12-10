@@ -56,3 +56,26 @@ test("undo history drops oldest operations past its memory budget", () => {
   const ops = store.listOperations(50).map((o) => o.id);
   assert.deepEqual(ops, ["g3"], "only the newest operation fits; it is always kept");
 });
+
+test("run_command with powershell.exe uses PowerShell 7 when installed (&& and Select-Object exit code)", async (t) => {
+  const { findPwsh } = await import("../src/execution/commandRunner.js");
+  if (process.platform !== "win32" || !findPwsh()) {
+    t.skip("PowerShell 7 not installed");
+    return;
+  }
+  const { startBridge } = await import("./helpers.js");
+  const bridge = await startBridge("turbo");
+  try {
+    const r = JSON.parse(
+      await bridge.text("run_command", {
+        command: "node --version && node --help | Select-Object -First 1",
+        shell: "powershell.exe",
+        timeout_ms: 30000,
+      })
+    );
+    assert.equal(r.exitCode, 0, JSON.stringify(r));
+    assert.match(r.stdout, /^v\d+/);
+  } finally {
+    await bridge.close();
+  }
+});

@@ -1,4 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { existsSync } from "node:fs";
+import * as path from "node:path";
 import type { ExecutionLimits } from "../config/limits.js";
 import type { ProcessManager } from "./processManager.js";
 import { redactSecrets, truncateUtf8 } from "./outputRedaction.js";
@@ -31,6 +33,36 @@ let activeCommands = 0;
 
 export function getActiveCommandCount(): number {
   return activeCommands;
+}
+
+let cachedPwsh: string | null | undefined;
+
+/** Absolute path of PowerShell 7 (pwsh.exe) on PATH or in its default folder, or null. */
+export function findPwsh(): string | null {
+  if (cachedPwsh !== undefined) return cachedPwsh;
+  cachedPwsh = null;
+  if (process.platform !== "win32") return cachedPwsh;
+  const dirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  dirs.push(path.join(process.env.ProgramFiles ?? "C:/Program Files", "PowerShell", "7"));
+  for (const dir of dirs) {
+    const candidate = path.join(dir, "pwsh.exe");
+    if (existsSync(candidate)) {
+      cachedPwsh = candidate;
+      break;
+    }
+  }
+  return cachedPwsh;
+}
+
+/**
+ * Windows PowerShell 5.1 rejects `&&`/`||` and reports exit code 1 when a native command is
+ * cut short by `| Select-Object -First N`, although its output is complete. Models ask for
+ * "powershell.exe" by habit, so run PowerShell 7 instead when it is installed.
+ */
+export function upgradeWindowsPowerShell(shell: string | undefined): string | undefined {
+  if (!shell || process.platform !== "win32") return shell;
+  if (!/^powershell(?:\.exe)?$/i.test(path.basename(shell))) return shell;
+  return findPwsh() ?? shell;
 }
 
 export async function runShellCommand(options: RunCommandOptions): Promise<CommandRunResult> {
@@ -78,7 +110,7 @@ async function runShellCommandInner(
   backgroundAfterMs?: number,
   processManager?: ProcessManager
 ): Promise<CommandRunResult> {
-  const useShell = shell ?? (process.platform === "win32" ? undefined : "/bin/sh");
+  const useShell = upgradeWindowsPowerShell(shell ?? (process.platform === "win32" ? undefined : "/bin/sh"));
   const isExplicitWinCmd = Boolean(useShell && /(?:^|[/\\])cmd(?:\.exe)?$/i.test(useShell));
   const useWinCmd = (useShell === undefined && process.platform === "win32") || isExplicitWinCmd;
   const isPowerShell = Boolean(useShell && /(?:^|[/\\])(pwsh|powershell)(?:\.exe)?$/i.test(useShell));
