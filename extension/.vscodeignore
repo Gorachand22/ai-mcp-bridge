@@ -1,0 +1,4 @@
+*.ts
+*.map
+!dist/*.cjs
+!dist/lib.*.d.ts

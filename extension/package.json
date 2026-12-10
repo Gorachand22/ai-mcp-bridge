@@ -1,0 +1,106 @@
+{
+  "name": "ai-mcp-bridge",
+  "displayName": "AI MCP Bridge",
+  "description": "Universal, token-optimized MCP server & dynamic Local MCP Hub for Gemini, Claude, ChatGPT, and Cursor: 49 workspace/editing/execution/LSP/image tools plus dynamic tool_discovery over downstream MCPs.",
+  "version": "1.0.0",
+  "publisher": "ai-mcp-bridge",
+  "license": "MIT",
+  "icon": "assets/icon.png",
+  "categories": [
+    "Machine Learning",
+    "Other"
+  ],
+  "keywords": [
+    "mcp",
+    "model context protocol",
+    "ai",
+    "claude",
+    "chatgpt",
+    "gemini",
+    "cursor",
+    "agent",
+    "workspace",
+    "bridge"
+  ],
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./dist/extension.cjs",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "aiMcpBridge",
+          "title": "AI MCP Bridge",
+          "icon": "assets/activitybar.svg"
+        }
+      ]
+    },
+    "views": {
+      "aiMcpBridge": [
+        {
+          "type": "webview",
+          "id": "aiMcpBridge.sidebar",
+          "name": "Control Center",
+          "icon": "assets/activitybar.svg"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "aiMcpBridge.open",
+        "title": "AI MCP Bridge: Focus Control Center"
+      },
+      {
+        "command": "aiMcpBridge.openInTab",
+        "title": "AI MCP Bridge: Open Control Center in Editor Tab"
+      },
+      {
+        "command": "aiMcpBridge.start",
+        "title": "AI MCP Bridge: Start MCP Server"
+      },
+      {
+        "command": "aiMcpBridge.stop",
+        "title": "AI MCP Bridge: Stop MCP Server"
+      },
+      {
+        "command": "aiMcpBridge.restart",
+        "title": "AI MCP Bridge: Restart MCP Server"
+      }
+    ],
+    "configuration": {
+      "title": "AI MCP Bridge",
+      "properties": {
+        "aiMcpBridge.port": {
+          "type": "number",
+          "default": 37190,
+          "description": "Localhost HTTP port for the AI MCP Bridge server."
+        },
+        "aiMcpBridge.requireAuth": {
+          "type": "boolean",
+          "default": true,
+          "description": "Require Bearer/OAuth token authentication on the /mcp endpoint."
+        },
+        "aiMcpBridge.permissionMode": {
+          "type": "string",
+          "enum": ["turbo", "read-only", "strict"],
+          "default": "turbo",
+          "description": "Permission policy for MCP tool calls."
+        },
+        "aiMcpBridge.publicBaseUrl": {
+          "type": "string",
+          "default": "",
+          "description": "Optional public tunnel or reverse-proxy base URL (e.g. https://mcp.yourdomain.com) for remote client copy snippets."
+        },
+        "aiMcpBridge.autoStart": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically start the MCP server when a workspace is open."
+        }
+      }
+    }
+  }
+}

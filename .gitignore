@@ -1,0 +1,21 @@
+# Dependencies
+node_modules/
+
+# Build outputs (regenerate with npm run build / npm run ext:build)
+dist/
+extension/dist/
+*.vsix
+*.map
+
+# Local tooling / machine-specific
+.mcp.json
+.claude/settings.local.json
+Python/
+.env
+.env.*
+*.log
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
