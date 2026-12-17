@@ -26,7 +26,12 @@ interface SessionEntry {
   transport: StreamableHTTPServerTransport;
   clientName?: string;
   syncTools: (notify?: boolean) => void;
+  lastActivityAt: number;
 }
+
+const SESSION_IDLE_TTL_MS = 2 * 60 * 60 * 1000;
+const SESSION_SWEEP_MS = 5 * 60 * 1000;
+const MAX_SESSIONS = 100;
 
 export interface McpHttpServerHandle {
   port: number;
@@ -293,6 +298,31 @@ export async function startMcpHttpServer(options: McpServerOptions): Promise<Mcp
   const sessions = new Map<string, SessionEntry>();
   const oauth = new McpOAuthHandler({ auth, requireAuth, log });
 
+  const closeSessionEntry = async (sid: string, entry: SessionEntry) => {
+    sessions.delete(sid);
+    try {
+      await entry.transport.close?.();
+    } catch {
+      // ignore
+    }
+    try {
+      await entry.server.close();
+    } catch {
+      // ignore
+    }
+  };
+
+  const sessionSweepTimer = setInterval(() => {
+    const now = Date.now();
+    for (const [sid, entry] of sessions.entries()) {
+      if (now - entry.lastActivityAt > SESSION_IDLE_TTL_MS) {
+        log.info(`Closing idle MCP session: ${sid}`);
+        void closeSessionEntry(sid, entry);
+      }
+    }
+  }, SESSION_SWEEP_MS);
+  sessionSweepTimer.unref();
+
   const syncAllSessions = () => {
     for (const entry of sessions.values()) {
       entry.syncTools(true);
@@ -304,6 +334,20 @@ export async function startMcpHttpServer(options: McpServerOptions): Promise<Mcp
   const startSession = async (
     initializeBody?: unknown
   ): Promise<StreamableHTTPServerTransport> => {
+    if (sessions.size >= MAX_SESSIONS) {
+      let oldestId: string | undefined;
+      let oldestAt = Infinity;
+      for (const [sid, entry] of sessions.entries()) {
+        if (entry.lastActivityAt < oldestAt) {
+          oldestAt = entry.lastActivityAt;
+          oldestId = sid;
+        }
+      }
+      if (oldestId) {
+        const oldest = sessions.get(oldestId);
+        if (oldest) await closeSessionEntry(oldestId, oldest);
+      }
+    }
     const clientFromInit = extractClientInfoName(initializeBody);
     const { server, setClientName, syncTools } = createBridgeMcpServer(
       services,
@@ -320,7 +364,13 @@ export async function startMcpHttpServer(options: McpServerOptions): Promise<Mcp
         if (sdkName && !clientFromInit) {
           setClientName(sdkName);
         }
-        sessions.set(sessionId, { server, transport, clientName: name, syncTools });
+        sessions.set(sessionId, {
+          server,
+          transport,
+          clientName: name,
+          syncTools,
+          lastActivityAt: Date.now(),
+        });
         if (name) {
           log.info(`MCP client connected: ${getMcpClientDisplayLabel(server, name)}`);
         }
@@ -437,7 +487,9 @@ export async function startMcpHttpServer(options: McpServerOptions): Promise<Mcp
           return;
         }
 
-        await sessions.get(sessionId)!.transport.handleRequest(req, res, body);
+        const entry = sessions.get(sessionId)!;
+        entry.lastActivityAt = Date.now();
+        await entry.transport.handleRequest(req, res, body);
         return;
       }
 
@@ -457,7 +509,9 @@ export async function startMcpHttpServer(options: McpServerOptions): Promise<Mcp
           return;
         }
 
-        await sessions.get(sessionId)!.transport.handleRequest(req, res);
+        const entry = sessions.get(sessionId)!;
+        entry.lastActivityAt = Date.now();
+        await entry.transport.handleRequest(req, res);
         return;
       }
 
@@ -503,20 +557,12 @@ export async function startMcpHttpServer(options: McpServerOptions): Promise<Mcp
     },
     syncTools: syncAllSessions,
     async stop() {
+      clearInterval(sessionSweepTimer);
       services.toolPermissions.off("change", syncAllSessions);
       services.hub.off("change", syncAllSessions);
 
-      for (const entry of sessions.values()) {
-        try {
-          await entry.transport.close?.();
-        } catch {
-          // ignore
-        }
-        try {
-          await entry.server.close();
-        } catch {
-          // ignore
-        }
+      for (const [sid, entry] of Array.from(sessions.entries())) {
+        await closeSessionEntry(sid, entry);
       }
       sessions.clear();
 

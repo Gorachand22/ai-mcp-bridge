@@ -194,33 +194,31 @@ test("Full agentic MCP suite: 48 tools, token safety, multi-edit, outline, curso
       body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
     });
 
-    // 4. List tools -> verify all 61 baseline tools (including semantic, skills, audio/video media)
+    // 4. List tools -> verify all 20 consolidated core baseline tools
     const listed = await mcpRpc(baseUrl, "tools/list", {}, { token, sessionId: init.sessionId, id: 2 });
     const toolNames: string[] = listed.body.result.tools.map((t: any) => t.name);
-    assert.equal(toolNames.length, 58);
-    assert.ok(toolNames.includes("read_image"));
-    assert.ok(toolNames.includes("read_audio"));
-    assert.ok(toolNames.includes("read_video"));
+    assert.equal(toolNames.length, 20);
     for (const expected of [
       "list_dir",
-      "read_files",
-      "file_outline",
-      "read_symbol",
-      "edit_lines",
-      "move_path",
+      "read_file",
+      "search",
+      "symbols",
+      "get_diagnostics",
+      "workspace",
+      "git_read",
+      "media",
+      "skills",
       "wait_for",
-      "git_stage",
-      "git_commit",
-      "manage_tasks",
-      "add_project_decision",
-      "find_symbol",
-      "find_referencing_symbols",
-      "replace_symbol_body",
-      "insert_after_symbol",
-      "insert_before_symbol",
-      "rename_symbol",
-      "load_skill",
-      "get_skill",
+      "bridge_health",
+      "edit_file",
+      "write_file",
+      "manage_fs",
+      "undo_edit",
+      "run_command",
+      "process",
+      "http_request",
+      "git_write",
+      "memory",
     ]) {
       assert.ok(toolNames.includes(expected), `missing tool ${expected}`);
     }
@@ -252,7 +250,7 @@ test("Full agentic MCP suite: 48 tools, token safety, multi-edit, outline, curso
       baseUrl,
       "tools/call",
       {
-        name: "read_files",
+        name: "read_file",
         arguments: {
           files: [
             { path: "src/math.ts", offset: 1, limit: 3 },
@@ -266,20 +264,20 @@ test("Full agentic MCP suite: 48 tools, token safety, multi-edit, outline, curso
     assert.ok(batchText.includes("addNumbers"));
     assert.ok(batchText.includes("Calculator"));
 
-    // 7. search_file filesOnly mode
+    // 7. search filesOnly mode
     const searchRes = await mcpRpc(
       baseUrl,
       "tools/call",
-      { name: "search_file", arguments: { query: "addNumbers", filesOnly: true } },
+      { name: "search", arguments: { query: "addNumbers", filesOnly: true } },
       { token, sessionId: init.sessionId, id: 6 }
     );
     assert.ok(searchRes.body.result.content[0].text.includes("src/math.ts (2 match(es)"));
 
-    // 8. file_outline + read_symbol (TS & Python)
+    // 8. symbols outline + read (TS & Python)
     const pyOutline = await mcpRpc(
       baseUrl,
       "tools/call",
-      { name: "file_outline", arguments: { path: "src/helper.py" } },
+      { name: "symbols", arguments: { action: "outline", path: "src/helper.py" } },
       { token, sessionId: init.sessionId, id: 7 }
     );
     const pyOutlineJson = JSON.parse(pyOutline.body.result.content[0].text);
@@ -289,7 +287,7 @@ test("Full agentic MCP suite: 48 tools, token safety, multi-edit, outline, curso
     const readSym = await mcpRpc(
       baseUrl,
       "tools/call",
-      { name: "read_symbol", arguments: { path: "src/helper.py", symbol: "greet" } },
+      { name: "symbols", arguments: { action: "read", path: "src/helper.py", symbol: "greet" } },
       { token, sessionId: init.sessionId, id: 8 }
     );
     assert.ok(readSym.body.result.content[0].text.includes("def greet(name):"));
@@ -343,12 +341,12 @@ test("Full agentic MCP suite: 48 tools, token safety, multi-edit, outline, curso
     assert.equal(staleEdit.body.result.isError, true);
     assert.ok(staleEdit.body.result.content[0].text.includes("FILE_CONFLICT"));
 
-    // edit_lines + undo_edit
+    // edit_file line mode + undo_edit
     const lineEdit = await mcpRpc(
       baseUrl,
       "tools/call",
       {
-        name: "edit_lines",
+        name: "edit_file",
         arguments: {
           path: "src/math.ts",
           start_line: 1,
@@ -370,11 +368,11 @@ test("Full agentic MCP suite: 48 tools, token safety, multi-edit, outline, curso
     );
     assert.ok(!undoRes.body.result.isError);
 
-    // move_path
+    // manage_fs move
     const moveRes = await mcpRpc(
       baseUrl,
       "tools/call",
-      { name: "move_path", arguments: { from: "src/big.txt", to: "src/archive/big.txt" } },
+      { name: "manage_fs", arguments: { action: "move", from: "src/big.txt", to: "src/archive/big.txt" } },
       { token, sessionId: init.sessionId, id: 14 }
     );
     assert.ok(!moveRes.body.result.isError);
@@ -389,8 +387,9 @@ test("Full agentic MCP suite: 48 tools, token safety, multi-edit, outline, curso
       baseUrl,
       "tools/call",
       {
-        name: "start_process",
+        name: "process",
         arguments: {
+          action: "start",
           command: `node -e "console.log('step1'); setTimeout(() => console.log('step2'), 150);"`,
         },
       },
@@ -409,7 +408,7 @@ test("Full agentic MCP suite: 48 tools, token safety, multi-edit, outline, curso
     await mcpRpc(
       baseUrl,
       "tools/call",
-      { name: "stop_process", arguments: { processId: procId, force: true } },
+      { name: "process", arguments: { action: "stop", processId: procId, force: true } },
       { token, sessionId: init.sessionId, id: 17 }
     );
 
@@ -428,11 +427,11 @@ test("Full agentic MCP suite: 48 tools, token safety, multi-edit, outline, curso
     assert.ok(runJson.stdout.includes("cmd_ok"));
     assert.ok(runJson.stdout.includes("chain_ok"));
 
-    // 11. manage_tasks + add_project_decision + MCP resources
+    // 11. memory tasks + add_project_decision + MCP resources
     const addTask = await mcpRpc(
       baseUrl,
       "tools/call",
-      { name: "manage_tasks", arguments: { action: "add", title: "Ship bridge", status: "in_progress" } },
+      { name: "memory", arguments: { action: "tasks", task_action: "add", title: "Ship bridge", status: "in_progress" } },
       { token, sessionId: init.sessionId, id: 18 }
     );
     const tasksJson = JSON.parse(addTask.body.result.content[0].text);
@@ -467,22 +466,22 @@ test("Full agentic MCP suite: 48 tools, token safety, multi-edit, outline, curso
     const diagJson = JSON.parse(diagRes.body.result.content[0].text);
     assert.ok(diagJson.count >= 1);
 
-    // 13. read_image returns MCP image content block
+    // 13. media returns MCP image content block
     const imgRes = await mcpRpc(
       baseUrl,
       "tools/call",
-      { name: "read_image", arguments: { path: "src/pixel.png" } },
+      { name: "media", arguments: { path: "src/pixel.png" } },
       { token, sessionId: init.sessionId, id: 22 }
     );
     assert.equal(imgRes.body.result.content[0].type, "image");
     assert.equal(imgRes.body.result.content[0].mimeType, "image/png");
     assert.ok(imgRes.body.result.content[0].data.length > 10);
 
-    // 14. git_status on non-git workspace returns clean info instead of throwing
+    // 14. git_read status on non-git workspace returns clean info instead of throwing
     const gitRes = await mcpRpc(
       baseUrl,
       "tools/call",
-      { name: "git_status", arguments: {} },
+      { name: "git_read", arguments: { action: "status" } },
       { token, sessionId: init.sessionId, id: 23 }
     );
     assert.ok(!gitRes.body.result.isError);
@@ -556,11 +555,11 @@ test("Read-only permission mode blocks mutating tools cleanly with isError=true"
 
     for (const call of [
       { name: "edit_file", arguments: { path: "src/math.ts", old_string: "a + b", new_string: "a - b" } },
-      { name: "replace_symbol_body", arguments: { relative_path: "src/math.ts", name_path: "addNumbers", body: "export function addNumbers() { return 0; }" } },
-      { name: "rename_symbol", arguments: { relative_path: "src/math.ts", name_path: "addNumbers", new_name: "sumNumbers" } },
-      { name: "move_path", arguments: { from: "src/math.ts", to: "src/math2.ts" } },
-      { name: "git_commit", arguments: { message: "nope" } },
-      { name: "manage_tasks", arguments: { action: "add", title: "nope" } },
+      { name: "edit_file", arguments: { path: "src/math.ts", symbol_action: "replace", symbol: "addNumbers", body: "export function addNumbers() { return 0; }" } },
+      { name: "edit_file", arguments: { path: "src/math.ts", symbol_action: "rename", symbol: "addNumbers", new_name: "sumNumbers" } },
+      { name: "manage_fs", arguments: { action: "move", from: "src/math.ts", to: "src/math2.ts" } },
+      { name: "git_write", arguments: { action: "commit", message: "nope" } },
+      { name: "memory", arguments: { action: "tasks", task_action: "add", title: "nope" } },
     ]) {
       const res = await mcpRpc(baseUrl, "tools/call", call, { sessionId: init.sessionId, id: 2 });
       assert.equal(res.body.result?.isError, true, `${call.name} should be blocked`);
@@ -569,10 +568,10 @@ test("Read-only permission mode blocks mutating tools cleanly with isError=true"
     const readSkillRes = await mcpRpc(
       baseUrl,
       "tools/call",
-      { name: "load_skill", arguments: {} },
+      { name: "skills", arguments: {} },
       { sessionId: init.sessionId, id: 3 }
     );
-    assert.ok(!readSkillRes.body.result?.isError, "load_skill should succeed in read-only mode");
+    assert.ok(!readSkillRes.body.result?.isError, "skills listing should succeed in read-only mode");
   } finally {
     await server.stop();
     await services.disposeExecution();
@@ -621,12 +620,12 @@ test("Dynamic McpHub + tool_discovery + live per-tool toggles + self-loop guard"
     });
 
     const initialList = await mcpRpc(baseUrl, "tools/list", {}, { sessionId: init.sessionId, id: 2 });
-    assert.equal(initialList.body.result.tools.length, 58);
+    assert.equal(initialList.body.result.tools.length, 20);
 
-    services.toolPermissions.setLevel("delete_file", "blocked");
+    services.toolPermissions.setLevel("manage_fs", "blocked");
     const afterBlock = await mcpRpc(baseUrl, "tools/list", {}, { sessionId: init.sessionId, id: 3 });
-    assert.equal(afterBlock.body.result.tools.length, 57);
-    assert.ok(!afterBlock.body.result.tools.some((t: any) => t.name === "delete_file"));
+    assert.equal(afterBlock.body.result.tools.length, 19);
+    assert.ok(!afterBlock.body.result.tools.some((t: any) => t.name === "manage_fs"));
 
     const dummyPath = path.resolve("test/fixtures/dummyMcp.mjs");
     const snap = await services.hub.saveConfigJson(
@@ -647,7 +646,7 @@ test("Dynamic McpHub + tool_discovery + live per-tool toggles + self-loop guard"
     assert.equal(snap.servers[0]!.tools.length, 3);
 
     const withHub = await mcpRpc(baseUrl, "tools/list", {}, { sessionId: init.sessionId, id: 4 });
-    assert.equal(withHub.body.result.tools.length, 60);
+    assert.equal(withHub.body.result.tools.length, 22);
 
     const discRes = await mcpRpc(
       baseUrl,
@@ -816,37 +815,38 @@ test("Serena semantic tools & Skills progressive disclosure", async () => {
       body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
     });
 
-    // 1. find_symbol locates TS & Python symbols with name paths and body
+    // 1. symbols(find) locates TS & Python symbols with name paths and body
     const pyFind = await mcpRpc(
       baseUrl,
       "tools/call",
-      { name: "find_symbol", arguments: { name_path_pattern: "Calculator/multiply", relative_path: "src", include_body: true } },
+      { name: "symbols", arguments: { action: "find", symbol: "Calculator/multiply", path: "src", include_body: true } },
       { sessionId: init.sessionId, id: 2 }
     );
     const pyFindJson = JSON.parse(pyFind.body.result.content[0].text);
     assert.ok(pyFindJson.matches.length >= 1);
     assert.ok(pyFindJson.matches[0].body.includes("return x * y"));
 
-    // 2. find_referencing_symbols locates call sites of addNumbers
+    // 2. symbols(refs) locates call sites of addNumbers
     const refsRes = await mcpRpc(
       baseUrl,
       "tools/call",
-      { name: "find_referencing_symbols", arguments: { name_path: "addNumbers", relative_path: "src/math.ts" } },
+      { name: "symbols", arguments: { action: "refs", symbol: "addNumbers", path: "src/math.ts" } },
       { sessionId: init.sessionId, id: 3 }
     );
     const refsJson = JSON.parse(refsRes.body.result.content[0].text);
     assert.ok(refsJson.count >= 2);
     assert.ok(refsJson.references.some((r: any) => r.file.endsWith("consumer.ts")));
 
-    // 3. replace_symbol_body, insert_before_symbol, insert_after_symbol
+    // 3. edit_file symbol_action replace, insert_before, insert_after
     const replRes = await mcpRpc(
       baseUrl,
       "tools/call",
       {
-        name: "replace_symbol_body",
+        name: "edit_file",
         arguments: {
-          relative_path: "src/helper.py",
-          name_path: "greet",
+          symbol_action: "replace",
+          path: "src/helper.py",
+          symbol: "greet",
           body: "def greet(name):\n    return f\"hello {name}\"",
         },
       },
@@ -857,7 +857,7 @@ test("Serena semantic tools & Skills progressive disclosure", async () => {
     const beforeRes = await mcpRpc(
       baseUrl,
       "tools/call",
-      { name: "insert_before_symbol", arguments: { relative_path: "src/helper.py", name_path: "greet", body: "# Greeting helper" } },
+      { name: "edit_file", arguments: { symbol_action: "insert_before", path: "src/helper.py", symbol: "greet", body: "# Greeting helper" } },
       { sessionId: init.sessionId, id: 5 }
     );
     assert.ok(!beforeRes.body.result.isError);
@@ -865,7 +865,7 @@ test("Serena semantic tools & Skills progressive disclosure", async () => {
     const afterRes = await mcpRpc(
       baseUrl,
       "tools/call",
-      { name: "insert_after_symbol", arguments: { relative_path: "src/helper.py", name_path: "greet", body: "def farewell(name):\n    return f\"bye {name}\"" } },
+      { name: "edit_file", arguments: { symbol_action: "insert_after", path: "src/helper.py", symbol: "greet", body: "def farewell(name):\n    return f\"bye {name}\"" } },
       { sessionId: init.sessionId, id: 6 }
     );
     assert.ok(!afterRes.body.result.isError);
@@ -873,11 +873,11 @@ test("Serena semantic tools & Skills progressive disclosure", async () => {
     assert.ok(updatedPy.includes('# Greeting helper\ndef greet(name):\n    return f"hello {name}"'));
     assert.ok(updatedPy.includes("def farewell(name):"));
 
-    // 4. rename_symbol atomically renames addNumbers -> sumNumbers across math.ts and consumer.ts
+    // 4. edit_file symbol_action rename atomically renames addNumbers -> sumNumbers across math.ts and consumer.ts
     const renameRes = await mcpRpc(
       baseUrl,
       "tools/call",
-      { name: "rename_symbol", arguments: { relative_path: "src/math.ts", name_path: "addNumbers", new_name: "sumNumbers" } },
+      { name: "edit_file", arguments: { symbol_action: "rename", path: "src/math.ts", symbol: "addNumbers", new_name: "sumNumbers" } },
       { sessionId: init.sessionId, id: 7 }
     );
     const renameJson = JSON.parse(renameRes.body.result.content[0].text);
@@ -887,11 +887,11 @@ test("Serena semantic tools & Skills progressive disclosure", async () => {
     assert.ok(mathAfter.includes("export function sumNumbers("));
     assert.ok(consumerAfter.includes("sumNumbers(4, 5)"));
 
-    // 5. load_skill lists workspace + custom skills
+    // 5. skills lists workspace + custom skills
     const loadRes = await mcpRpc(
       baseUrl,
       "tools/call",
-      { name: "load_skill", arguments: {} },
+      { name: "skills", arguments: {} },
       { sessionId: init.sessionId, id: 8 }
     );
     const loadJson = JSON.parse(loadRes.body.result.content[0].text);
@@ -899,11 +899,11 @@ test("Serena semantic tools & Skills progressive disclosure", async () => {
     assert.ok(loadJson.skills.some((s: any) => s.name === "sample-workflow" && s.companionFilesCount === 1));
     assert.ok(loadJson.skills.some((s: any) => s.name === "external-guide" && s.description.includes("multi-line YAML")));
 
-    // 6. get_skill reads SKILL.md and companion file
+    // 6. skills reads SKILL.md and companion file
     const getMd = await mcpRpc(
       baseUrl,
       "tools/call",
-      { name: "get_skill", arguments: { name: "sample-workflow" } },
+      { name: "skills", arguments: { name: "sample-workflow" } },
       { sessionId: init.sessionId, id: 9 }
     );
     assert.ok(getMd.body.result.content[0].text.includes("Inspect symbols first."));
@@ -912,7 +912,7 @@ test("Serena semantic tools & Skills progressive disclosure", async () => {
     const getComp = await mcpRpc(
       baseUrl,
       "tools/call",
-      { name: "get_skill", arguments: { name: "sample-workflow", file: "references/checklist.md" } },
+      { name: "skills", arguments: { name: "sample-workflow", file: "references/checklist.md" } },
       { sessionId: init.sessionId, id: 10 }
     );
     assert.ok(getComp.body.result.content[0].text.includes("Verification Checklist"));
@@ -921,17 +921,17 @@ test("Serena semantic tools & Skills progressive disclosure", async () => {
     const escapeRes = await mcpRpc(
       baseUrl,
       "tools/call",
-      { name: "get_skill", arguments: { name: "sample-workflow", file: "../../../.env" } },
+      { name: "skills", arguments: { name: "sample-workflow", file: "../../../.env" } },
       { sessionId: init.sessionId, id: 11 }
     );
     assert.equal(escapeRes.body.result.isError, true);
 
-    // 8. Disabling a skill hides it from load_skill and get_skill
+    // 8. Disabling a skill hides it from skills list & read
     await services.skills.setSkillEnabled("sample-workflow", false);
     const loadAfterDisable = await mcpRpc(
       baseUrl,
       "tools/call",
-      { name: "load_skill", arguments: {} },
+      { name: "skills", arguments: {} },
       { sessionId: init.sessionId, id: 12 }
     );
     const loadAfterJson = JSON.parse(loadAfterDisable.body.result.content[0].text);
@@ -941,7 +941,7 @@ test("Serena semantic tools & Skills progressive disclosure", async () => {
     const getDisabled = await mcpRpc(
       baseUrl,
       "tools/call",
-      { name: "get_skill", arguments: { name: "sample-workflow" } },
+      { name: "skills", arguments: { name: "sample-workflow" } },
       { sessionId: init.sessionId, id: 13 }
     );
     assert.equal(getDisabled.body.result.isError, true);
@@ -1026,7 +1026,7 @@ test("Audit fixes: cross-session undo_edit, cmd.exe start_process, clean Python 
     const renameRes = await mcpRpc(
       baseUrl,
       "tools/call",
-      { name: "rename_symbol", arguments: { relative_path: "src/math.ts", name_path: "addNumbers", new_name: "sumNumbers" } },
+      { name: "edit_file", arguments: { symbol_action: "rename", path: "src/math.ts", symbol: "addNumbers", new_name: "sumNumbers" } },
       { sessionId: s1.sessionId, id: 2 }
     );
     assert.ok(!renameRes.body.result.isError);
@@ -1053,12 +1053,12 @@ test("Audit fixes: cross-session undo_edit, cmd.exe start_process, clean Python 
     const restoredMath = await fs.readFile(path.join(sandbox.workspace, "src", "math.ts"), "utf8");
     assert.ok(restoredMath.includes("export function addNumbers("));
 
-    // start_process with explicit shell="cmd.exe" runs command non-interactively
+    // process start with explicit shell="cmd.exe" runs command non-interactively
     if (process.platform === "win32") {
       const startRes = await mcpRpc(
         baseUrl,
         "tools/call",
-        { name: "start_process", arguments: { command: "echo CMD_DIRECT_OK", shell: "cmd.exe" } },
+        { name: "process", arguments: { action: "start", command: "echo CMD_DIRECT_OK", shell: "cmd.exe" } },
         { sessionId: s2.sessionId, id: 5 }
       );
       const started = JSON.parse(startRes.body.result.content[0].text);
@@ -1074,7 +1074,7 @@ test("Audit fixes: cross-session undo_edit, cmd.exe start_process, clean Python 
       assert.equal(out.exitCode, 0);
 
       // Clean Python execution without PyManager unmanaged-install warnings or ./Python download
-      const envRes = await mcpRpc(baseUrl, "tools/call", { name: "get_environment", arguments: {} }, { sessionId: s2.sessionId, id: 7 });
+      const envRes = await mcpRpc(baseUrl, "tools/call", { name: "workspace", arguments: { view: "env" } }, { sessionId: s2.sessionId, id: 7 });
       const envJson = JSON.parse(envRes.body.result.content[0].text);
       if (envJson.pythonVersion) {
         assert.ok(!envJson.pythonVersion.includes("Failed to read unmanaged installs"));
@@ -1092,23 +1092,23 @@ test("Audit fixes: cross-session undo_edit, cmd.exe start_process, clean Python 
     }
 
     // Repository-aware Git reports nested repo at root and works when path="nested_pkg" is passed
-    const rootGit = await mcpRpc(baseUrl, "tools/call", { name: "git_status", arguments: {} }, { sessionId: s2.sessionId, id: 9 });
+    const rootGit = await mcpRpc(baseUrl, "tools/call", { name: "git_read", arguments: { action: "status" } }, { sessionId: s2.sessionId, id: 9 });
     assert.ok(rootGit.body.result.content[0].text.includes("nested_pkg"));
 
     const nestedGit = await mcpRpc(
       baseUrl,
       "tools/call",
-      { name: "git_status", arguments: { path: "nested_pkg" } },
+      { name: "git_read", arguments: { action: "status", path: "nested_pkg" } },
       { sessionId: s2.sessionId, id: 10 }
     );
     assert.ok(nestedGit.body.result.content[0].text.includes("hello.txt"));
 
-    const wsInfo = await mcpRpc(baseUrl, "tools/call", { name: "get_workspace_info", arguments: {} }, { sessionId: s2.sessionId, id: 11 });
+    const wsInfo = await mcpRpc(baseUrl, "tools/call", { name: "workspace", arguments: { view: "info" } }, { sessionId: s2.sessionId, id: 11 });
     const wsJson = JSON.parse(wsInfo.body.result.content[0].text);
     assert.equal(wsJson.gitIsRepo, false);
     assert.ok(wsJson.nestedGitRepos.includes("nested_pkg"));
 
-    // Multimodal read_audio (minimal PCM WAV) & error rejection
+    // Multimodal media audio (minimal PCM WAV) & error rejection
     const wavBuf = Buffer.alloc(44 + 800, 0);
     wavBuf.write("RIFF", 0);
     wavBuf.writeUInt32LE(36 + 800, 4);
@@ -1128,7 +1128,7 @@ test("Audit fixes: cross-session undo_edit, cmd.exe start_process, clean Python 
     const audioRes = await mcpRpc(
       baseUrl,
       "tools/call",
-      { name: "read_audio", arguments: { path: "src/tone.wav" } },
+      { name: "media", arguments: { path: "src/tone.wav" } },
       { sessionId: s2.sessionId, id: 12 }
     );
     assert.equal(audioRes.body.result.content[0].type, "audio");
@@ -1137,12 +1137,12 @@ test("Audit fixes: cross-session undo_edit, cmd.exe start_process, clean Python 
     const badVideoRes = await mcpRpc(
       baseUrl,
       "tools/call",
-      { name: "read_video", arguments: { path: "src/math.ts" } },
+      { name: "media", arguments: { path: "src/math.ts", kind: "video" } },
       { sessionId: s2.sessionId, id: 13 }
     );
     assert.equal(badVideoRes.body.result.isError, true);
 
-    // If ffmpeg is present on PATH, verify read_video keyframes + includeAudio + metadata + blob
+    // If ffmpeg is present on PATH, verify media video keyframes + includeAudio + metadata + blob
     const hasFfmpeg = await new Promise<boolean>((resolve) => {
       const p = spawn(
         "ffmpeg",
@@ -1156,10 +1156,11 @@ test("Audit fixes: cross-session undo_edit, cmd.exe start_process, clean Python 
       const kfRes = await mcpRpc(
         baseUrl,
         "tools/call",
-        { name: "read_video", arguments: { path: "src/sample.mp4", mode: "keyframes", maxFrames: 2, includeAudio: true } },
+        { name: "media", arguments: { path: "src/sample.mp4", mode: "keyframes", maxFrames: 2, includeAudio: true } },
         { sessionId: s2.sessionId, id: 14 }
       );
       const blocks = kfRes.body.result.content as Array<any>;
+      assert.ok(!kfRes.body.result.isError, JSON.stringify(kfRes.body.result));
       const imgCount = blocks.filter((b) => b.type === "image").length;
       const audCount = blocks.filter((b) => b.type === "audio").length;
       assert.equal(imgCount, 2);
@@ -1168,7 +1169,7 @@ test("Audit fixes: cross-session undo_edit, cmd.exe start_process, clean Python 
       const blobRes = await mcpRpc(
         baseUrl,
         "tools/call",
-        { name: "read_video", arguments: { path: "src/sample.mp4", mode: "blob" } },
+        { name: "media", arguments: { path: "src/sample.mp4", mode: "blob" } },
         { sessionId: s2.sessionId, id: 15 }
       );
       assert.equal(blobRes.body.result.content[0].type, "resource");
@@ -1183,7 +1184,7 @@ test("Audit fixes: cross-session undo_edit, cmd.exe start_process, clean Python 
       const largeMeta = await mcpRpc(
         baseUrl,
         "tools/call",
-        { name: "read_video", arguments: { path: "src/large.mp4", mode: "metadata" } },
+        { name: "media", arguments: { path: "src/large.mp4", mode: "metadata" } },
         { sessionId: s2.sessionId, id: 16 }
       );
       assert.ok(!largeMeta.body.result.isError);
@@ -1193,7 +1194,7 @@ test("Audit fixes: cross-session undo_edit, cmd.exe start_process, clean Python 
       const largeKf = await mcpRpc(
         baseUrl,
         "tools/call",
-        { name: "read_video", arguments: { path: "src/large.mp4", mode: "keyframes", maxFrames: 2 } },
+        { name: "media", arguments: { path: "src/large.mp4", mode: "keyframes", maxFrames: 2 } },
         { sessionId: s2.sessionId, id: 17 }
       );
       assert.ok(!largeKf.body.result.isError);
@@ -1210,7 +1211,7 @@ test("Audit fixes: cross-session undo_edit, cmd.exe start_process, clean Python 
     await mcpRpc(
       baseUrl,
       "tools/call",
-      { name: "rename_symbol", arguments: { relative_path: "src/math.ts", name_path: "addNumbers", new_name: "batchSum" } },
+      { name: "edit_file", arguments: { symbol_action: "rename", path: "src/math.ts", symbol: "addNumbers", new_name: "batchSum" } },
       { sessionId: s2.sessionId, id: 19 }
     );
     const groupUndo = await mcpRpc(

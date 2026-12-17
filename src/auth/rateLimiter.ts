@@ -51,14 +51,43 @@ export class FailureRateLimiter {
   }
 }
 
+const LOOPBACK_ADDRS = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+
+function headerFirst(val: string | string[] | undefined): string | undefined {
+  const s = Array.isArray(val) ? val[0] : val;
+  return s?.split(",")[0]?.trim() || undefined;
+}
+
 /**
- * Best-effort client identity for rate limiting. Behind FRP/Coolify every request arrives from
- * 127.0.0.1, so the first X-Forwarded-For hop is preferred when present.
+ * Best-effort client identity for rate limiting. Forwarding headers are only trusted when
+ * the TCP socket itself comes from a local tunnel/proxy (loopback), and X-Forwarded-For is
+ * read from right-to-left (proxy-appended hops) so callers cannot spoof left-most entries.
  */
 export function clientKey(req: IncomingMessage): string {
+  const remote = req.socket.remoteAddress ?? "";
+  if (!LOOPBACK_ADDRS.has(remote)) {
+    return remote || "unknown";
+  }
+
+  const cfIp = headerFirst(req.headers["cf-connecting-ip"]);
+  if (cfIp) return cfIp;
+
+  const realIp = headerFirst(req.headers["x-real-ip"]);
+  if (realIp && !LOOPBACK_ADDRS.has(realIp)) return realIp;
+
   const xff = req.headers["x-forwarded-for"];
-  const first = (Array.isArray(xff) ? xff[0] : xff)?.split(",")[0]?.trim();
-  const real = req.headers["x-real-ip"];
-  const realStr = Array.isArray(real) ? real[0] : real;
-  return first || realStr?.trim() || req.socket.remoteAddress || "unknown";
+  const rawXff = Array.isArray(xff) ? xff.join(",") : xff;
+  if (rawXff) {
+    const hops = rawXff
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (let i = hops.length - 1; i >= 0; i--) {
+      if (!LOOPBACK_ADDRS.has(hops[i]!)) {
+        return hops[i]!;
+      }
+    }
+  }
+
+  return remote || "unknown";
 }

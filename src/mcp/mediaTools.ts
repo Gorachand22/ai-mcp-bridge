@@ -173,290 +173,355 @@ async function loadImageForModel(
 
 export function registerMediaTools(server: McpServer, ctx: ToolHandlersContext): void {
   server.registerTool(
-    "read_image",
+    "media",
     {
-      description: "View images: path, or paths (up to 8) to compare. Large or unusual formats are downscaled/converted.",
+      description:
+        "Inspect media of any size: images (path or paths[] up to 8, auto-downscaled), audio (compact speech windows + optional waveform), or video (overview contact sheet, keyframes, clip, audio, metadata).",
       inputSchema: {
-        path: z.string().optional(),
-        paths: z.array(z.string()).min(1).max(8).optional().describe("Up to 8 images"),
-        maxDimension: z
-          .number()
-          .int()
-          .min(256)
-          .max(4096)
+        path: z.string().optional().describe("Workspace-relative image, audio, or video path"),
+        paths: z.array(z.string()).min(1).max(8).optional().describe("Up to 8 image paths to compare"),
+        kind: z
+          .enum(["auto", "image", "audio", "video"])
           .optional()
-          .describe("Longest side px (default 1568)"),
+          .describe("Media type (default auto from extension; set 'audio' to inspect a video's audio track)"),
+        mode: z
+          .enum(["overview", "keyframes", "clip", "audio", "metadata", "blob"])
+          .optional()
+          .describe("Video default 'overview'; audio default 'audio'; 'metadata' for stats"),
+        maxDimension: z.number().int().min(256).max(4096).optional().describe("Image longest side px (default 1568)"),
+        startSeconds: z.number().nonnegative().optional().describe("Audio/video window start seconds (default 0)"),
+        durationSeconds: z.number().positive().max(4 * 3600).optional().describe("Audio/video window length seconds"),
+        maxFrames: z.number().int().min(1).max(16).optional().describe("Video frames (overview default 9, keyframes default 5)"),
+        frameMaxSide: z.number().int().min(160).max(1920).optional().describe("Video frame longest side px"),
+        includeWaveform: z.boolean().optional().describe("Audio: also attach a waveform PNG"),
+        includeAudio: z.boolean().optional().describe("Video keyframes/clip: also include window audio"),
+        maxBytes: z.number().int().min(256 * 1024).max(100 * MB).optional().describe("Payload budget (audio default 8MB, video clip default 20MB)"),
       },
     },
-    async ({ path: one, paths, maxDimension }) =>
-      runTool(ctx, "read_image", one ?? paths?.join(", "), async () => {
-        const list = [...(one ? [one] : []), ...(paths ?? [])];
-        if (list.length === 0) throw new BridgeError("INVALID_ARGUMENT", "Pass path or paths.");
-        if (list.length > 8) throw new BridgeError("INVALID_ARGUMENT", "At most 8 images per call.");
-        const maxSide = maxDimension ?? (list.length > 4 ? 1024 : 1568);
-        const blocks: McpContentBlock[] = [];
-        const notes: Record<string, unknown>[] = [];
-        let total = 0;
-        for (const [i, p] of list.entries()) {
-          try {
-            const { resolved, mime, absPath, size } = await resolveMedia(ctx, p, IMAGE_MIME, "image");
-            const img = await loadImageForModel(absPath, resolved.displayPath, mime, size, maxSide);
-            if (total + img.data.length > IMAGE_BATCH_BUDGET) {
-              notes.push({ path: resolved.displayPath, skipped: "batch size budget reached; request it separately or lower maxDimension" });
-              continue;
-            }
-            total += img.data.length;
-            blocks.push({ type: "image", data: img.data.toString("base64"), mimeType: img.mimeType });
-            notes.push({ index: i + 1, ...img.note, mimeType: img.mimeType });
-          } catch (err) {
-            if (list.length === 1) throw err;
-            notes.push({ path: p, error: err instanceof Error ? err.message : String(err) });
+    async (args) => {
+      const targetLabel = args.path ?? args.paths?.join(", ") ?? "(missing)";
+      return runTool(ctx, "media", targetLabel, async () => {
+        if (args.paths && args.paths.length > 0) {
+          if (args.kind && args.kind !== "auto" && args.kind !== "image") {
+            throw new BridgeError("INVALID_ARGUMENT", "paths[] batch mode only supports images.");
           }
+          const list = [...(args.path ? [args.path] : []), ...args.paths];
+          return handleImageMedia(ctx, list, args.maxDimension);
         }
-        if (blocks.length === 0) throw new BridgeError("OPERATION_NOT_SUPPORTED", `No image could be loaded: ${JSON.stringify(notes)}`);
-        blocks.push({
-          type: "text",
-          text:
-            list.length === 1
-              ? `Image: ${String(notes[0]?.path)} ${JSON.stringify(notes[0])}`
-              : `Images in order: ${JSON.stringify(notes)}`,
-        });
-        return { content: blocks } as McpTextResult;
-      })
-  );
-
-  server.registerTool(
-    "read_audio",
-    {
-      description: "Listen to audio (or a video's soundtrack) of any length. Long files come as compact speech windows: follow next.startSeconds. mode=metadata for stats; includeWaveform adds an image.",
-      inputSchema: {
-        path: z.string(),
-        mode: z.enum(["audio", "metadata"]).optional().describe("audio (default) or metadata"),
-        startSeconds: z.number().nonnegative().optional(),
-        durationSeconds: z.number().positive().max(4 * 3600).optional(),
-        maxBytes: z.number().int().min(256 * 1024).max(50 * MB).optional().describe("Payload budget (default 8 MB)"),
-        includeWaveform: z.boolean().optional().describe("Also return a waveform PNG of the window"),
-      },
-    },
-    async ({ path: filePath, mode = "audio", startSeconds, durationSeconds, maxBytes, includeWaveform }) =>
-      runTool(ctx, "read_audio", filePath, async () => {
-        const table = { ...AUDIO_MIME, ...VIDEO_MIME };
-        const { resolved, mime, absPath, size } = await resolveMedia(ctx, filePath, table, "audio");
-        const ff = await hasFfmpeg();
-        const probe = ff ? await probeMedia(absPath) : null;
-        const budget = maxBytes ?? 8 * MB;
-        const base = { path: resolved.displayPath, sourceBytes: size, probe };
-
-        if (mode === "metadata") return { content: [json(base)] };
-
-        const total = probe?.durationSec ?? null;
-        const start = startSeconds ?? 0;
-        const windowed = startSeconds !== undefined || durationSeconds !== undefined;
-        const isAudioFile = mime.startsWith("audio/");
-
-        // Fast path: small audio file, no window → send the original bytes.
-        if (!windowed && isAudioFile && size <= budget && !includeWaveform) {
-          const data = await fs.readFile(absPath);
-          return {
-            content: [
-              { type: "audio", data: data.toString("base64"), mimeType: mime },
-              json({ ...base, mimeType: mime, payloadBytes: data.length, encoded: false }),
-            ],
-          } as McpTextResult;
+        if (!args.path?.trim()) {
+          throw new BridgeError("INVALID_ARGUMENT", "Pass path or paths[].");
         }
-
-        await requireFfmpeg("Encoding/slicing audio");
-        if (probe && !probe.hasAudio) throw new BridgeError("OPERATION_NOT_SUPPORTED", `${resolved.displayPath} has no audio track.`);
-        const maxDur = (budget / SPEECH_BYTES_PER_SEC) * 0.95;
-        const remaining = total !== null ? Math.max(0, total - start) : durationSeconds ?? maxDur;
-        const wanted = Math.min(durationSeconds ?? remaining, remaining || maxDur);
-        const dur = Math.min(wanted, maxDur);
-        const truncated = wanted > dur + 0.5;
-
-        return withTempDir("aimcp-audio-", async (dir) => {
-          const out = path.join(dir, "audio.mp3");
-          await encodeAudio(absPath, out, { startSec: start, durationSec: dur, kbps: SPEECH_KBPS, sampleRate: SPEECH_RATE }).catch(asBridgeError);
-          const data = await fs.readFile(out);
-          const blocks: McpContentBlock[] = [{ type: "audio", data: data.toString("base64"), mimeType: "audio/mpeg" }];
-          if (includeWaveform) {
-            const wav = path.join(dir, "wave.png");
-            await renderWaveform(absPath, wav, { startSec: start, durationSec: dur }).catch(asBridgeError);
-            blocks.push({ type: "image", data: (await fs.readFile(wav)).toString("base64"), mimeType: "image/png" });
-          }
-          blocks.push(
-            json({
-              ...base,
-              mimeType: "audio/mpeg",
-              encoded: `mono ${SPEECH_RATE / 1000} kHz ${SPEECH_KBPS} kbps`,
-              window: { startSeconds: round(start, 1), durationSeconds: round(dur, 1) },
-              payloadBytes: data.length,
-              truncated,
-              next: truncated
-                ? { startSeconds: round(start + dur, 1), hint: "Call read_audio again with this startSeconds for the next part." }
-                : undefined,
-              note: "If you cannot hear the audio block, use includeWaveform or a transcript tool.",
-            })
+        const e = ext(args.path);
+        const inferred =
+          args.kind && args.kind !== "auto"
+            ? args.kind
+            : args.mode === "audio" || args.includeWaveform
+              ? "audio"
+              : IMAGE_MIME[e]
+                ? "image"
+                : AUDIO_MIME[e]
+                  ? "audio"
+                  : VIDEO_MIME[e]
+                    ? "video"
+                    : undefined;
+        if (!inferred) {
+          throw new BridgeError(
+            "OPERATION_NOT_SUPPORTED",
+            `Unsupported media extension '${e}' for ${args.path}. Specify kind explicitly or use a supported image/audio/video format.`
           );
-          return { content: blocks } as McpTextResult;
-        });
-      })
-  );
-
-  server.registerTool(
-    "read_video",
-    {
-      description: "Watch video of any size. overview (default): one contact sheet of the whole video. Then keyframes or clip (MP4 within maxBytes) for a window from plan.zoomWindows; also audio, metadata.",
-      inputSchema: {
-        path: z.string(),
-        mode: z.enum(["overview", "keyframes", "clip", "audio", "metadata", "blob"]).optional().describe("Default overview. 'blob' = alias of clip"),
-        startSeconds: z.number().nonnegative().optional().describe("Window start (default 0)"),
-        durationSeconds: z.number().positive().max(4 * 3600).optional().describe("Window length (default: to the end)"),
-        maxFrames: z.number().int().min(1).max(16).optional().describe("Frames to sample (overview default 9, keyframes default 5)"),
-        frameMaxSide: z.number().int().min(160).max(1920).optional().describe("Longest side of each frame (keyframes default 768, overview tiles 480)"),
-        includeAudio: z.boolean().optional().describe("keyframes/clip: also include the window's audio"),
-        maxBytes: z.number().int().min(512 * 1024).max(100 * MB).optional().describe("clip/audio payload budget (clip default 20 MB, max 100 MB)"),
-      },
-    },
-    async (args) =>
-      runTool(ctx, "read_video", args.path, async () => {
-        const { resolved, mime, absPath, size } = await resolveMedia(ctx, args.path, VIDEO_MIME, "video");
-        const mode = args.mode === "blob" ? "clip" : args.mode ?? "overview";
-        const ff = await hasFfmpeg();
-        const probe = ff ? await probeMedia(absPath) : null;
-        const base = { path: resolved.displayPath, sourceBytes: size, probe };
-        if (mode === "metadata") {
-          return { content: [json({ ...base, sizeBytes: size, mimeType: mime, plan: planFor(probe) })] };
         }
-
-        // Small file passthrough for clip mode without a window (lossless, no ffmpeg needed).
-        const budget = args.maxBytes ?? 20 * MB;
-        const windowed = args.startSeconds !== undefined || args.durationSeconds !== undefined;
-        if (mode === "clip" && !windowed && size <= budget && mime === "video/mp4") {
-          const data = await fs.readFile(absPath);
-          return {
-            content: [
-              { type: "resource", resource: { uri: pathToFileURL(absPath).href, mimeType: mime, blob: data.toString("base64") } },
-              json({ ...base, mode: "clip", mimeType: mime, bytes: data.length, encoded: false }),
-            ],
-          } as McpTextResult;
+        if (inferred === "image") {
+          return handleImageMedia(ctx, [args.path], args.maxDimension);
         }
-
-        await requireFfmpeg(`read_video mode='${mode}'`);
-        if (probe && !probe.hasVideo && mode !== "audio") {
-          throw new BridgeError("OPERATION_NOT_SUPPORTED", `${resolved.displayPath} has no video stream.`);
-        }
-        const total = probe?.durationSec ?? Math.max(1, (args.startSeconds ?? 0) + (args.durationSeconds ?? 5));
-        const start = Math.min(args.startSeconds ?? 0, Math.max(0, total - 0.05));
-        const end = Math.min(total, args.durationSeconds !== undefined ? start + args.durationSeconds : total);
-        const span = Math.max(0.05, end - start);
-
-        if (mode === "audio") {
-          throw new BridgeError("INVALID_ARGUMENT", "Use read_audio with this video path (it reads the audio track of videos).");
-        }
-
-        if (mode === "clip") {
-          return withTempDir("aimcp-clip-", async (dir) => {
-            const out = path.join(dir, "clip.mp4");
-            const settings = await encodeClip(absPath, out, {
-              startSec: start,
-              durationSec: span,
-              maxBytes: budget,
-              maxSide: args.frameMaxSide ?? 854,
-              withAudio: Boolean(args.includeAudio ?? probe?.hasAudio),
-            }).catch(asBridgeError);
-            const data = await fs.readFile(out);
-            if (data.length > budget * 1.05) {
-              throw new BridgeError("FILE_TOO_LARGE", `Encoded clip is ${data.length} bytes, over the ${budget} budget. Use a shorter window.`);
-            }
-            return {
-              content: [
-                { type: "resource", resource: { uri: pathToFileURL(absPath).href, mimeType: "video/mp4", blob: data.toString("base64") } },
-                json({
-                  ...base,
-                  mode: "clip",
-                  mimeType: "video/mp4",
-                  window: { startSeconds: round(start, 1), durationSeconds: round(span, 1) },
-                  bytes: data.length,
-                  encoded: settings,
-                  note: "Most chat UIs cannot watch video blocks from tools; if so use overview/keyframes instead.",
-                }),
-              ],
-            } as McpTextResult;
+        if (inferred === "audio") {
+          return handleAudioMedia(ctx, {
+            filePath: args.path,
+            mode: args.mode === "metadata" ? "metadata" : "audio",
+            startSeconds: args.startSeconds,
+            durationSeconds: args.durationSeconds,
+            maxBytes: args.maxBytes,
+            includeWaveform: args.includeWaveform,
           });
         }
-
-        const isOverview = mode === "overview";
-        const count = Math.min(args.maxFrames ?? (isOverview ? 9 : 5), 16);
-        const side = args.frameMaxSide ?? (isOverview ? 480 : 768);
-        const stamps = Array.from({ length: count }, (_, i) => round(start + span * (count === 1 ? 0.5 : (i + 0.5) / count), 2));
-
-        return withTempDir("aimcp-frames-", async (dir) => {
-          const got: number[] = [];
-          const files: string[] = [];
-          for (const t of stamps) {
-            const f = path.join(dir, `frame_${String(got.length).padStart(3, "0")}.jpg`);
-            if (await extractFrame(absPath, t, f, side).catch(asBridgeError)) {
-              got.push(t);
-              files.push(f);
-            }
-          }
-          if (got.length === 0) {
-            throw new BridgeError("OPERATION_NOT_SUPPORTED", `Could not decode frames from ${resolved.displayPath}.`);
-          }
-          const blocks: McpContentBlock[] = [];
-          if (isOverview && got.length > 1) {
-            const sheet = path.join(dir, "sheet.jpg");
-            const columns = got.length <= 4 ? 2 : got.length <= 9 ? 3 : 4;
-            await tileFrames(dir, got.length, columns, sheet).catch(asBridgeError);
-            blocks.push({ type: "image", data: (await fs.readFile(sheet)).toString("base64"), mimeType: "image/jpeg" });
-            blocks.push(
-              json({
-                ...base,
-                mode: "overview",
-                layout: `${columns} columns, read left-to-right, top-to-bottom`,
-                frameTimestampsSec: got,
-                plan: planFor(probe, start, end),
-              })
-            );
-            return { content: blocks } as McpTextResult;
-          }
-
-          let bytes = 0;
-          const used: number[] = [];
-          for (const [i, f] of files.entries()) {
-            const data = await fs.readFile(f);
-            if (bytes + data.length > 12 * MB) break;
-            bytes += data.length;
-            used.push(got[i]!);
-            blocks.push({ type: "image", data: data.toString("base64"), mimeType: "image/jpeg" });
-          }
-          let audioIncluded = false;
-          if (args.includeAudio && probe?.hasAudio !== false) {
-            const a = path.join(dir, "a.mp3");
-            const dur = Math.min(span, ((args.maxBytes ?? 8 * MB) / SPEECH_BYTES_PER_SEC) * 0.95);
-            const ok = await encodeAudio(absPath, a, { startSec: start, durationSec: dur, kbps: SPEECH_KBPS, sampleRate: SPEECH_RATE })
-              .then(() => true)
-              .catch(() => false);
-            if (ok) {
-              blocks.push({ type: "audio", data: (await fs.readFile(a)).toString("base64"), mimeType: "audio/mpeg" });
-              audioIncluded = true;
-            }
-          }
-          blocks.push(
-            json({
-              ...base,
-              sizeBytes: size,
-              mode: "keyframes",
-              framesReturned: used.length,
-              frameTimestampsSec: used,
-              audioIncluded,
-              plan: planFor(probe, start, end),
-            })
-          );
-          return { content: blocks } as McpTextResult;
+        if (args.mode === "audio") {
+          return handleAudioMedia(ctx, {
+            filePath: args.path,
+            mode: "audio",
+            startSeconds: args.startSeconds,
+            durationSeconds: args.durationSeconds,
+            maxBytes: args.maxBytes,
+            includeWaveform: args.includeWaveform,
+          });
+        }
+        return handleVideoMedia(ctx, {
+          path: args.path,
+          mode: args.mode,
+          startSeconds: args.startSeconds,
+          durationSeconds: args.durationSeconds,
+          maxFrames: args.maxFrames,
+          frameMaxSide: args.frameMaxSide,
+          includeAudio: args.includeAudio,
+          maxBytes: args.maxBytes,
         });
-      })
+      });
+    }
   );
+}
+
+async function handleImageMedia(
+  ctx: ToolHandlersContext,
+  list: string[],
+  maxDimension?: number
+): Promise<McpTextResult> {
+  if (list.length === 0) throw new BridgeError("INVALID_ARGUMENT", "Pass path or paths.");
+  if (list.length > 8) throw new BridgeError("INVALID_ARGUMENT", "At most 8 images per call.");
+  const maxSide = maxDimension ?? (list.length > 4 ? 1024 : 1568);
+  const blocks: McpContentBlock[] = [];
+  const notes: Record<string, unknown>[] = [];
+  let total = 0;
+  for (const [i, p] of list.entries()) {
+    try {
+      const { resolved, mime, absPath, size } = await resolveMedia(ctx, p, IMAGE_MIME, "image");
+      const img = await loadImageForModel(absPath, resolved.displayPath, mime, size, maxSide);
+      if (total + img.data.length > IMAGE_BATCH_BUDGET) {
+        notes.push({ path: resolved.displayPath, skipped: "batch size budget reached; request it separately or lower maxDimension" });
+        continue;
+      }
+      total += img.data.length;
+      blocks.push({ type: "image", data: img.data.toString("base64"), mimeType: img.mimeType });
+      notes.push({ index: i + 1, ...img.note, mimeType: img.mimeType });
+    } catch (err) {
+      if (list.length === 1) throw err;
+      notes.push({ path: p, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  if (blocks.length === 0) throw new BridgeError("OPERATION_NOT_SUPPORTED", `No image could be loaded: ${JSON.stringify(notes)}`);
+  blocks.push({
+    type: "text",
+    text:
+      list.length === 1
+        ? `Image: ${String(notes[0]?.path)} ${JSON.stringify(notes[0])}`
+        : `Images in order: ${JSON.stringify(notes)}`,
+  });
+  return { content: blocks } as McpTextResult;
+}
+
+async function handleAudioMedia(
+  ctx: ToolHandlersContext,
+  opts: {
+    filePath: string;
+    mode: "audio" | "metadata";
+    startSeconds?: number;
+    durationSeconds?: number;
+    maxBytes?: number;
+    includeWaveform?: boolean;
+  }
+): Promise<McpTextResult> {
+  const { filePath, mode, startSeconds, durationSeconds, maxBytes, includeWaveform } = opts;
+  const table = { ...AUDIO_MIME, ...VIDEO_MIME };
+  const { resolved, mime, absPath, size } = await resolveMedia(ctx, filePath, table, "audio");
+  const ff = await hasFfmpeg();
+  const probe = ff ? await probeMedia(absPath) : null;
+  const budget = Math.min(maxBytes ?? 8 * MB, 50 * MB);
+  const base = { path: resolved.displayPath, sourceBytes: size, probe };
+
+  if (mode === "metadata") return { content: [json(base)] };
+
+  const total = probe?.durationSec ?? null;
+  const start = startSeconds ?? 0;
+  const windowed = startSeconds !== undefined || durationSeconds !== undefined;
+  const isAudioFile = mime.startsWith("audio/");
+
+  if (!windowed && isAudioFile && size <= budget && !includeWaveform) {
+    const data = await fs.readFile(absPath);
+    return {
+      content: [
+        { type: "audio", data: data.toString("base64"), mimeType: mime },
+        json({ ...base, mimeType: mime, payloadBytes: data.length, encoded: false }),
+      ],
+    } as McpTextResult;
+  }
+
+  await requireFfmpeg("Encoding/slicing audio");
+  if (probe && !probe.hasAudio) throw new BridgeError("OPERATION_NOT_SUPPORTED", `${resolved.displayPath} has no audio track.`);
+  const maxDur = (budget / SPEECH_BYTES_PER_SEC) * 0.95;
+  const remaining = total !== null ? Math.max(0, total - start) : durationSeconds ?? maxDur;
+  const wanted = Math.min(durationSeconds ?? remaining, remaining || maxDur);
+  const dur = Math.min(wanted, maxDur);
+  const truncated = wanted > dur + 0.5;
+
+  return withTempDir("aimcp-audio-", async (dir) => {
+    const out = path.join(dir, "audio.mp3");
+    await encodeAudio(absPath, out, { startSec: start, durationSec: dur, kbps: SPEECH_KBPS, sampleRate: SPEECH_RATE }).catch(asBridgeError);
+    const data = await fs.readFile(out);
+    const blocks: McpContentBlock[] = [{ type: "audio", data: data.toString("base64"), mimeType: "audio/mpeg" }];
+    if (includeWaveform) {
+      const wav = path.join(dir, "wave.png");
+      await renderWaveform(absPath, wav, { startSec: start, durationSec: dur }).catch(asBridgeError);
+      blocks.push({ type: "image", data: (await fs.readFile(wav)).toString("base64"), mimeType: "image/png" });
+    }
+    blocks.push(
+      json({
+        ...base,
+        mimeType: "audio/mpeg",
+        encoded: `mono ${SPEECH_RATE / 1000} kHz ${SPEECH_KBPS} kbps`,
+        window: { startSeconds: round(start, 1), durationSeconds: round(dur, 1) },
+        payloadBytes: data.length,
+        truncated,
+        next: truncated
+          ? { startSeconds: round(start + dur, 1), hint: "Call media({path, kind:'audio', startSeconds}) for the next part." }
+          : undefined,
+        note: "If you cannot hear the audio block, use includeWaveform: true.",
+      })
+    );
+    return { content: blocks } as McpTextResult;
+  });
+}
+
+async function handleVideoMedia(
+  ctx: ToolHandlersContext,
+  args: {
+    path: string;
+    mode?: "overview" | "keyframes" | "clip" | "audio" | "metadata" | "blob";
+    startSeconds?: number;
+    durationSeconds?: number;
+    maxFrames?: number;
+    frameMaxSide?: number;
+    includeAudio?: boolean;
+    maxBytes?: number;
+  }
+): Promise<McpTextResult> {
+  const { resolved, mime, absPath, size } = await resolveMedia(ctx, args.path, VIDEO_MIME, "video");
+  const mode = args.mode === "blob" ? "clip" : args.mode ?? "overview";
+  const ff = await hasFfmpeg();
+  const probe = ff ? await probeMedia(absPath) : null;
+  const base = { path: resolved.displayPath, sourceBytes: size, probe };
+  if (mode === "metadata") {
+    return { content: [json({ ...base, sizeBytes: size, mimeType: mime, plan: planFor(probe) })] };
+  }
+
+  const budget = Math.max(512 * 1024, args.maxBytes ?? 20 * MB);
+  const windowed = args.startSeconds !== undefined || args.durationSeconds !== undefined;
+  if (mode === "clip" && !windowed && size <= budget && mime === "video/mp4") {
+    const data = await fs.readFile(absPath);
+    return {
+      content: [
+        { type: "resource", resource: { uri: pathToFileURL(absPath).href, mimeType: mime, blob: data.toString("base64") } },
+        json({ ...base, mode: "clip", mimeType: mime, bytes: data.length, encoded: false }),
+      ],
+    } as McpTextResult;
+  }
+
+  await requireFfmpeg(`media video mode='${mode}'`);
+  if (probe && !probe.hasVideo && mode !== "audio") {
+    throw new BridgeError("OPERATION_NOT_SUPPORTED", `${resolved.displayPath} has no video stream.`);
+  }
+  const total = probe?.durationSec ?? Math.max(1, (args.startSeconds ?? 0) + (args.durationSeconds ?? 5));
+  const start = Math.min(args.startSeconds ?? 0, Math.max(0, total - 0.05));
+  const end = Math.min(total, args.durationSeconds !== undefined ? start + args.durationSeconds : total);
+  const span = Math.max(0.05, end - start);
+
+  if (mode === "clip") {
+    return withTempDir("aimcp-clip-", async (dir) => {
+      const out = path.join(dir, "clip.mp4");
+      const settings = await encodeClip(absPath, out, {
+        startSec: start,
+        durationSec: span,
+        maxBytes: budget,
+        maxSide: args.frameMaxSide ?? 854,
+        withAudio: Boolean(args.includeAudio ?? probe?.hasAudio),
+      }).catch(asBridgeError);
+      const data = await fs.readFile(out);
+      if (data.length > budget * 1.05) {
+        throw new BridgeError("FILE_TOO_LARGE", `Encoded clip is ${data.length} bytes, over the ${budget} budget. Use a shorter window.`);
+      }
+      return {
+        content: [
+          { type: "resource", resource: { uri: pathToFileURL(absPath).href, mimeType: "video/mp4", blob: data.toString("base64") } },
+          json({
+            ...base,
+            mode: "clip",
+            mimeType: "video/mp4",
+            window: { startSeconds: round(start, 1), durationSeconds: round(span, 1) },
+            bytes: data.length,
+            encoded: settings,
+            note: "Most chat UIs cannot watch video blocks from tools; if so use overview/keyframes instead.",
+          }),
+        ],
+      } as McpTextResult;
+    });
+  }
+
+  const isOverview = mode === "overview";
+  const count = Math.min(args.maxFrames ?? (isOverview ? 9 : 5), 16);
+  const side = args.frameMaxSide ?? (isOverview ? 480 : 768);
+  const stamps = Array.from({ length: count }, (_, i) => round(start + span * (count === 1 ? 0.5 : (i + 0.5) / count), 2));
+
+  return withTempDir("aimcp-frames-", async (dir) => {
+    const got: number[] = [];
+    const files: string[] = [];
+    for (const t of stamps) {
+      const f = path.join(dir, `frame_${String(got.length).padStart(3, "0")}.jpg`);
+      if (await extractFrame(absPath, t, f, side).catch(asBridgeError)) {
+        got.push(t);
+        files.push(f);
+      }
+    }
+    if (got.length === 0) {
+      throw new BridgeError("OPERATION_NOT_SUPPORTED", `Could not decode frames from ${resolved.displayPath}.`);
+    }
+    const blocks: McpContentBlock[] = [];
+    if (isOverview && got.length > 1) {
+      const sheet = path.join(dir, "sheet.jpg");
+      const columns = got.length <= 4 ? 2 : got.length <= 9 ? 3 : 4;
+      await tileFrames(dir, got.length, columns, sheet).catch(asBridgeError);
+      blocks.push({ type: "image", data: (await fs.readFile(sheet)).toString("base64"), mimeType: "image/jpeg" });
+      blocks.push(
+        json({
+          ...base,
+          mode: "overview",
+          layout: `${columns} columns, read left-to-right, top-to-bottom`,
+          frameTimestampsSec: got,
+          plan: planFor(probe, start, end),
+        })
+      );
+      return { content: blocks } as McpTextResult;
+    }
+
+    let bytes = 0;
+    const used: number[] = [];
+    for (const [i, f] of files.entries()) {
+      const data = await fs.readFile(f);
+      if (bytes + data.length > 12 * MB) break;
+      bytes += data.length;
+      used.push(got[i]!);
+      blocks.push({ type: "image", data: data.toString("base64"), mimeType: "image/jpeg" });
+    }
+    let audioIncluded = false;
+    if (args.includeAudio && probe?.hasAudio !== false) {
+      const a = path.join(dir, "a.mp3");
+      const dur = Math.min(span, ((args.maxBytes ?? 8 * MB) / SPEECH_BYTES_PER_SEC) * 0.95);
+      const ok = await encodeAudio(absPath, a, { startSec: start, durationSec: dur, kbps: SPEECH_KBPS, sampleRate: SPEECH_RATE })
+        .then(() => true)
+        .catch(() => false);
+      if (ok) {
+        blocks.push({ type: "audio", data: (await fs.readFile(a)).toString("base64"), mimeType: "audio/mpeg" });
+        audioIncluded = true;
+      }
+    }
+    blocks.push(
+      json({
+        ...base,
+        sizeBytes: size,
+        mode: "keyframes",
+        framesReturned: used.length,
+        frameTimestampsSec: used,
+        audioIncluded,
+        plan: planFor(probe, start, end),
+      })
+    );
+    return { content: blocks } as McpTextResult;
+  });
 }
 
 function planFor(probe: MediaProbe | null, start = 0, end?: number): Record<string, unknown> | undefined {
@@ -468,6 +533,6 @@ function planFor(probe: MediaProbe | null, start = 0, end?: number): Record<stri
   return {
     durationSec: total,
     zoomWindows: windows(start, to, size),
-    tip: "read_video({mode:'keyframes', startSeconds, durationSeconds}) to zoom in; read_audio(path, {startSeconds, durationSeconds}) for sound.",
+    tip: "media({path, mode:'keyframes', startSeconds, durationSeconds}) to zoom in; media({path, kind:'audio', startSeconds, durationSeconds}) for sound.",
   };
 }

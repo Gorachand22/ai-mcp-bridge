@@ -51,12 +51,23 @@ interface RootServiceState {
 
 export class TsLanguageServiceManager {
   private readonly services = new Map<string, RootServiceState>();
+  private readonly virtualOverrides = new Map<string, { version: string; content: string }>();
 
   dispose(): void {
     for (const state of this.services.values()) {
       state.service.dispose();
     }
     this.services.clear();
+    this.virtualOverrides.clear();
+  }
+
+  invalidateRoot(rootPath: string): void {
+    const normalizedRoot = path.resolve(rootPath);
+    const existing = this.services.get(normalizedRoot);
+    if (existing) {
+      existing.service.dispose();
+      this.services.delete(normalizedRoot);
+    }
   }
 
   getDocumentSymbols(absoluteFilePath: string, rootPath: string): LspSymbolItem[] {
@@ -210,6 +221,26 @@ export class TsLanguageServiceManager {
     return parts;
   }
 
+  getVirtualDiagnostics(
+    rootPath: string,
+    absoluteFilePath: string,
+    content: string
+  ): DiagnosticItem[] {
+    if (!isSupportedTsFile(absoluteFilePath)) {
+      return [];
+    }
+    const normalized = path.resolve(absoluteFilePath);
+    this.virtualOverrides.set(normalized, {
+      version: `virtual-${Date.now()}-${Math.random()}`,
+      content,
+    });
+    try {
+      return this.getDiagnostics(rootPath, normalized);
+    } finally {
+      this.virtualOverrides.delete(normalized);
+    }
+  }
+
   getDiagnostics(rootPath: string, absoluteFileFilter?: string): DiagnosticItem[] {
     const normalizedRoot = path.resolve(rootPath);
     const normalizedFilter = absoluteFileFilter ? path.resolve(absoluteFileFilter) : undefined;
@@ -275,9 +306,15 @@ export class TsLanguageServiceManager {
       }
 
       const host: ts.LanguageServiceHost = {
-        getScriptFileNames: () => Array.from(trackedFiles),
+        getScriptFileNames: () => {
+          const all = new Set(trackedFiles);
+          for (const v of this.virtualOverrides.keys()) all.add(v);
+          return Array.from(all);
+        },
         getScriptVersion: (fileName) => {
           const resolved = path.resolve(fileName);
+          const v = this.virtualOverrides.get(resolved);
+          if (v) return v.version;
           try {
             const stat = fs.statSync(resolved);
             const ver = `${stat.mtimeMs}:${stat.size}`;
@@ -288,6 +325,9 @@ export class TsLanguageServiceManager {
           }
         },
         getScriptSnapshot: (fileName) => {
+          const resolved = path.resolve(fileName);
+          const v = this.virtualOverrides.get(resolved);
+          if (v) return ts.ScriptSnapshot.fromString(v.content);
           try {
             const text = fs.readFileSync(fileName, "utf8");
             return ts.ScriptSnapshot.fromString(text);
@@ -298,8 +338,8 @@ export class TsLanguageServiceManager {
         getCurrentDirectory: () => normalizedRoot,
         getCompilationSettings: () => options,
         getDefaultLibFileName: (opts) => ts.getDefaultLibFilePath(opts),
-        fileExists: ts.sys.fileExists,
-        readFile: ts.sys.readFile,
+        fileExists: (f) => this.virtualOverrides.has(path.resolve(f)) || ts.sys.fileExists(f),
+        readFile: (f, enc) => this.virtualOverrides.get(path.resolve(f))?.content ?? ts.sys.readFile(f, enc),
         readDirectory: ts.sys.readDirectory,
         directoryExists: ts.sys.directoryExists,
         getDirectories: ts.sys.getDirectories,

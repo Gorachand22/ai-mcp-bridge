@@ -6,7 +6,7 @@ import { contentSha256 } from "../filesystem/contentHash.js";
 import { searchInWorkspace, summarizeSearchByFile } from "../workspace/search.js";
 import { globWorkspaceFiles } from "../workspace/glob.js";
 import { listWorkspaceDir } from "../workspace/listDir.js";
-import { getFileOutline, readSymbolSource } from "../workspace/outline.js";
+import { getFileOutline } from "../workspace/outline.js";
 import {
   isSensitiveDirectoryPath,
   isSensitivePath,
@@ -63,81 +63,182 @@ export function registerWorkspaceReadTools(server: McpServer, ctx: ToolHandlersC
   server.registerTool(
     "read_file",
     {
-      description: "Read a file with line numbers. Default window: 400 lines / 32KB; use offset/limit for slices.",
+      description:
+        "Read one file (path) or up to 10 files (files[]). Supports 1-based start_line/end_line (inclusive) or offset/limit. Large unranged code files include a compact symbol outline.",
       inputSchema: {
-        path: z.string(),
-        offset: z.number().int().positive().optional().describe("Default 1"),
-        limit: z.number().int().positive().optional().describe("Default 400"),
+        path: z.string().optional().describe("Workspace-relative file path (single-file mode)"),
+        start_line: z.number().int().positive().optional().describe("1-based inclusive start line"),
+        end_line: z.number().int().positive().optional().describe("1-based inclusive end line"),
+        offset: z.number().int().positive().optional().describe("1-based start line (alias for start_line; default 1)"),
+        limit: z.number().int().positive().optional().describe("Max lines when end_line is omitted (default 400 single, 200 batch)"),
+        files: z
+          .array(
+            z.object({
+              path: z.string(),
+              start_line: z.number().int().positive().optional(),
+              end_line: z.number().int().positive().optional(),
+              offset: z.number().int().positive().optional(),
+              limit: z.number().int().positive().optional(),
+            })
+          )
+          .min(1)
+          .max(MAX_BATCH_READ_FILES)
+          .optional()
+          .describe("Batch mode: read up to 10 file slices in one call (64KB cap)"),
       },
     },
-    async ({ path: filePath, offset, limit }) => {
-      return runTool(ctx, "read_file", filePath, async () => {
-        const formatted = await readSliceFormatted(ctx, filePath, offset, limit);
+    async ({ path: filePath, start_line, end_line, offset, limit, files }) => {
+      if (files && files.length > 0) {
+        return runTool(ctx, "read_file", `${files.length} file(s)`, async () => {
+          const blocks: string[] = [];
+          let totalChars = 0;
+
+          for (const req of files) {
+            if (totalChars >= MAX_BATCH_READ_CHARS) {
+              blocks.push(`=== ${req.path} ===\n[Skipped: 64KB batch response cap reached.]`);
+              continue;
+            }
+            try {
+              const range = resolveLineRange(req.start_line, req.end_line, req.offset, req.limit ?? 200);
+              const remaining = MAX_BATCH_READ_CHARS - totalChars;
+              const text = await readSliceFormatted(
+                ctx,
+                req.path,
+                range.offset,
+                range.limit,
+                Math.min(DEFAULT_READ_CHARS, remaining),
+                false
+              );
+              blocks.push(text);
+              totalChars += text.length;
+            } catch (err: unknown) {
+              blocks.push(`=== ${req.path} ===\n[ERROR] ${toolErrorMessage(err)}`);
+            }
+          }
+          return okText(blocks.join("\n\n---\n\n"));
+        });
+      }
+
+      return runTool(ctx, "read_file", filePath ?? "(missing path)", async () => {
+        if (!filePath?.trim()) {
+          throw new BridgeError("INVALID_ARGUMENT", "Provide path or files[].");
+        }
+        const unranged =
+          start_line === undefined && end_line === undefined && offset === undefined && limit === undefined;
+        const range = resolveLineRange(start_line, end_line, offset, limit);
+        const formatted = await readSliceFormatted(
+          ctx,
+          filePath,
+          range.offset,
+          range.limit,
+          DEFAULT_READ_CHARS,
+          unranged
+        );
         return okText(formatted);
       });
     }
   );
 
   server.registerTool(
-    "read_files",
+    "search",
     {
-      description: "Read up to 10 file slices in one call (64KB total).",
+      description:
+        "Find files by glob pattern OR search file contents by text/regex (query). Pass filesOnly: true with query for matching paths + counts only (cheapest).",
       inputSchema: {
-        files: z
-          .array(
-            z.object({
-              path: z.string(),
-              offset: z.number().int().positive().optional(),
-              limit: z.number().int().positive().optional(),
-            })
-          )
-          .min(1)
-          .max(MAX_BATCH_READ_FILES),
-      },
-    },
-    async ({ files }) => {
-      return runTool(ctx, "read_files", `${files.length} file(s)`, async () => {
-        const blocks: string[] = [];
-        let totalChars = 0;
-
-        for (const req of files) {
-          if (totalChars >= MAX_BATCH_READ_CHARS) {
-            blocks.push(`=== ${req.path} ===\n[Skipped: 64KB batch response cap reached.]`);
-            continue;
-          }
-          try {
-            const remaining = MAX_BATCH_READ_CHARS - totalChars;
-            const text = await readSliceFormatted(
-              ctx,
-              req.path,
-              req.offset,
-              req.limit ?? 200,
-              Math.min(DEFAULT_READ_CHARS, remaining)
-            );
-            blocks.push(text);
-            totalChars += text.length;
-          } catch (err: unknown) {
-            blocks.push(`=== ${req.path} ===\n[ERROR] ${toolErrorMessage(err)}`);
-          }
-        }
-        return okText(blocks.join("\n\n---\n\n"));
-      });
-    }
-  );
-
-  server.registerTool(
-    "glob_files",
-    {
-      description: "Find files by glob (e.g. 'src/**/*.ts'), newest first.",
-      inputSchema: {
-        pattern: z.string().describe("e.g. src/**/*.ts"),
-        path: z.string().optional().describe("Scope"),
+        query: z.string().optional().describe("Text or regex to search inside files"),
+        pattern: z.string().optional().describe("Filename glob (e.g. 'src/**/*.ts'), or file filter when combined with query"),
+        path: z.string().optional().describe("Workspace-relative folder/file scope"),
+        isRegex: z.boolean().optional().describe("Treat query as regex"),
+        caseSensitive: z.boolean().optional().describe("Default true"),
+        include: z.string().optional().describe("Glob filter for content search"),
         exclude: z.string().optional().describe("Glob to exclude"),
+        filesOnly: z.boolean().optional().describe("Content search: return matching file paths + counts only"),
+        contextLines: z.number().int().min(0).max(5).optional().describe("Lines of context before/after each match"),
         maxResults: z.number().int().positive().optional().describe("Default 200"),
       },
     },
-    async ({ pattern, path: scopePath, exclude, maxResults }) => {
-      return runTool(ctx, "glob_files", scopePath ?? pattern, async () => {
+    async ({
+      query,
+      pattern,
+      path: scopePath,
+      isRegex,
+      caseSensitive,
+      include,
+      exclude,
+      filesOnly,
+      contextLines,
+      maxResults,
+    }) => {
+      if (query !== undefined && query.length > 0) {
+        return runTool(ctx, "search", scopePath ?? "(workspace)", async () => {
+          let allowSensitive = false;
+          if (scopePath) {
+            const displayScope = normalizeRelativePath(scopePath);
+            await security().resolvePath(displayScope);
+            if (isSensitivePath(displayScope) || isSensitiveDirectoryPath(displayScope)) {
+              const decision = await ctx.permissions.requestSensitiveSearchPermission(displayScope);
+              if (decision === "deny") {
+                throw new BridgeError("USER_PERMISSION_DENIED", "Search denied by policy.");
+              }
+              allowSensitive = true;
+            }
+          }
+
+          const searchOpts = {
+            allowSensitiveTargets: allowSensitive,
+            maxFileBytes: ctx.services.security.limits.maxSearchFileSize,
+            isRegex,
+            caseSensitive,
+            include: include ?? pattern,
+            exclude,
+            filesOnly,
+            contextLines,
+            maxResults,
+          };
+
+          const matches: Awaited<ReturnType<typeof searchInWorkspace>> = [];
+          if (scopePath) {
+            const picked = ctx.workspace.pickRootForRelative(scopePath);
+            matches.push(...(await searchInWorkspace(picked.fs, query, picked.relativePath, searchOpts)));
+          } else {
+            for (const fsApi of ctx.workspace.allFilesystems()) {
+              matches.push(
+                ...(await searchInWorkspace(fsApi, query, undefined, {
+                  ...searchOpts,
+                  allowSensitiveTargets: false,
+                }))
+              );
+            }
+          }
+
+          if (matches.length === 0) {
+            return okText("No matches found.");
+          }
+          if (filesOnly) {
+            const summaries = summarizeSearchByFile(matches);
+            return okText(
+              summaries.map((s) => `${s.file} (${s.matchCount} match(es), first at L${s.firstLine})`).join("\n")
+            );
+          }
+          const lines = matches.map((m) => {
+            const parts: string[] = [`${m.file}:${m.line}`];
+            if (m.contextBefore?.length) {
+              parts.push(...m.contextBefore.map((l) => `  ${l}`));
+            }
+            parts.push(`> ${m.text}`);
+            if (m.contextAfter?.length) {
+              parts.push(...m.contextAfter.map((l) => `  ${l}`));
+            }
+            return parts.join("\n");
+          });
+          return okText(capOutputText(lines.join("\n\n")));
+        });
+      }
+
+      return runTool(ctx, "search", scopePath ?? pattern ?? "(missing)", async () => {
+        if (!pattern?.trim()) {
+          throw new BridgeError("INVALID_ARGUMENT", "Provide query (content search) or pattern (filename glob).");
+        }
         const results: string[] = [];
         let truncated = false;
         if (scopePath) {
@@ -165,157 +266,23 @@ export function registerWorkspaceReadTools(server: McpServer, ctx: ToolHandlersC
       });
     }
   );
+}
 
-  server.registerTool(
-    "search_file",
-    {
-      description: "Search file contents (text or regex). filesOnly: true lists matching files only (cheapest).",
-      inputSchema: {
-        query: z.string().describe("Text or regex"),
-        path: z.string().optional().describe("Scope"),
-        isRegex: z.boolean().optional().describe("Regex"),
-        caseSensitive: z.boolean().optional().describe("Default true"),
-        include: z.string().optional().describe("Glob filter"),
-        exclude: z.string().optional().describe("Glob to exclude"),
-        filesOnly: z.boolean().optional().describe("Only file paths + counts"),
-        contextLines: z.number().int().min(0).max(5).optional().describe("Context lines"),
-        maxResults: z.number().int().positive().optional().describe("Default 200"),
-      },
-    },
-    async ({
-      query,
-      path: scopePath,
-      isRegex,
-      caseSensitive,
-      include,
-      exclude,
-      filesOnly,
-      contextLines,
-      maxResults,
-    }) => {
-      return runTool(ctx, "search_file", scopePath ?? "(workspace)", async () => {
-        let allowSensitive = false;
-        if (scopePath) {
-          const displayScope = normalizeRelativePath(scopePath);
-          await security().resolvePath(displayScope);
-          if (isSensitivePath(displayScope) || isSensitiveDirectoryPath(displayScope)) {
-            const decision = await ctx.permissions.requestSensitiveSearchPermission(displayScope);
-            if (decision === "deny") {
-              throw new BridgeError("USER_PERMISSION_DENIED", "Search denied by policy.");
-            }
-            allowSensitive = true;
-          }
-        }
-
-        const searchOpts = {
-          allowSensitiveTargets: allowSensitive,
-          maxFileBytes: ctx.services.security.limits.maxSearchFileSize,
-          isRegex,
-          caseSensitive,
-          include,
-          exclude,
-          filesOnly,
-          contextLines,
-          maxResults,
-        };
-
-        const matches: Awaited<ReturnType<typeof searchInWorkspace>> = [];
-        if (scopePath) {
-          const picked = ctx.workspace.pickRootForRelative(scopePath);
-          matches.push(...(await searchInWorkspace(picked.fs, query, picked.relativePath, searchOpts)));
-        } else {
-          for (const fsApi of ctx.workspace.allFilesystems()) {
-            matches.push(
-              ...(await searchInWorkspace(fsApi, query, undefined, {
-                ...searchOpts,
-                allowSensitiveTargets: false,
-              }))
-            );
-          }
-        }
-
-        if (matches.length === 0) {
-          return okText("No matches found.");
-        }
-        if (filesOnly) {
-          const summaries = summarizeSearchByFile(matches);
-          return okText(
-            summaries.map((s) => `${s.file} (${s.matchCount} match(es), first at L${s.firstLine})`).join("\n")
-          );
-        }
-        const lines = matches.map((m) => {
-          const parts: string[] = [`${m.file}:${m.line}`];
-          if (m.contextBefore?.length) {
-            parts.push(...m.contextBefore.map((l) => `  ${l}`));
-          }
-          parts.push(`> ${m.text}`);
-          if (m.contextAfter?.length) {
-            parts.push(...m.contextAfter.map((l) => `  ${l}`));
-          }
-          return parts.join("\n");
-        });
-        return okText(capOutputText(lines.join("\n\n")));
-      });
+function resolveLineRange(
+  startLine?: number,
+  endLine?: number,
+  offset?: number,
+  limit?: number
+): { offset?: number; limit?: number } {
+  const effectiveStart = startLine ?? offset;
+  if (endLine !== undefined) {
+    const start = effectiveStart ?? 1;
+    if (endLine < start) {
+      throw new BridgeError("INVALID_ARGUMENT", `end_line (${endLine}) must be >= start_line (${start}).`);
     }
-  );
-
-  server.registerTool(
-    "file_outline",
-    {
-      description: "Outline functions/classes/headings with line ranges without reading the file (TS/JS, Python, Go, Rust, Java, C, Markdown, JSON).",
-      inputSchema: {
-        path: z.string(),
-      },
-    },
-    async ({ path: filePath }) => {
-      return runTool(ctx, "file_outline", filePath, async () => {
-        const resolved = await validateAuthorizedRead(ctx, filePath);
-        const absPath = resolved.fs.absolutePathForRelative(resolved.relativePath);
-        const outline = await getFileOutline(absPath, resolved.fs.root, ctx.services.lsp);
-        return okCompactJson({
-          path: resolved.displayPath,
-          language: outline.language,
-          count: outline.symbols.length,
-          symbols: outline.symbols,
-        });
-      });
-    }
-  );
-
-  server.registerTool(
-    "read_symbol",
-    {
-      description: "Read only the source of a named symbol in a file.",
-      inputSchema: {
-        path: z.string(),
-        symbol: z.string().describe("Symbol name"),
-        maxLines: z.number().int().positive().max(500).optional().describe("Default 250"),
-      },
-    },
-    async ({ path: filePath, symbol, maxLines }) => {
-      return runTool(ctx, "read_symbol", `${filePath}#${symbol}`, async () => {
-        const resolved = await validateAuthorizedRead(ctx, filePath);
-        const absPath = resolved.fs.absolutePathForRelative(resolved.relativePath);
-        const res = await readSymbolSource(
-          absPath,
-          resolved.fs.root,
-          symbol,
-          ctx.services.lsp,
-          maxLines ?? 250
-        );
-        if (!res.found) {
-          return okText(`Symbol '${symbol}' not found in ${resolved.displayPath}. Call file_outline to list available symbols.`);
-        }
-        const formatted = res.matches
-          .map(
-            (m) =>
-              `Symbol: ${m.name} (${m.kind}) — ${resolved.displayPath}:${m.startLine}-${m.endLine}\n\n${m.code}`
-          )
-          .join("\n\n---\n\n");
-        return okText(capOutputText(formatted));
-      });
-    }
-  );
+    return { offset: start, limit: endLine - start + 1 };
+  }
+  return { offset: effectiveStart, limit };
 }
 
 async function readSliceFormatted(
@@ -323,7 +290,8 @@ async function readSliceFormatted(
   filePath: string,
   offset?: number,
   limit?: number,
-  maxChars = DEFAULT_READ_CHARS
+  maxChars = DEFAULT_READ_CHARS,
+  includeLargeOutlineHint = false
 ): Promise<string> {
   const resolved = await validateAuthorizedRead(ctx, filePath);
   const payload = await ctx.services.security.readTextOrBinaryMetadata(resolved.displayPath);
@@ -354,9 +322,19 @@ async function readSliceFormatted(
   const shortHash = contentSha256(payload.content).slice(0, 12);
   const hasMore = actualEnd < lines.length;
   const header = `File: ${resolved.displayPath} (lines ${startLine}-${actualEnd} of ${lines.length}, sha256:${shortHash})`;
-  const footer = hasMore
-    ? `\n\n[Truncated: pass offset=${actualEnd + 1} to continue reading.]`
+  let footer = hasMore
+    ? `\n\n[Truncated: pass start_line=${actualEnd + 1} (or offset=${actualEnd + 1}) to continue, or start_line/end_line for a target slice.]`
     : "";
+
+  if (includeLargeOutlineHint && hasMore && lines.length > 400 && !isSensitivePath(resolved.displayPath)) {
+    const absPath = resolved.fs.absolutePathForRelative(resolved.relativePath);
+    const outline = await getFileOutline(absPath, resolved.fs.root, ctx.services.lsp).catch(() => null);
+    if (outline && outline.symbols.length > 0) {
+      const shown = outline.symbols.slice(0, 25).map((s) => `${s.name} (L${s.line}-${s.endLine})`);
+      const extra = outline.symbols.length > 25 ? ` ... (+${outline.symbols.length - 25} more)` : "";
+      footer += `\n[Outline (${outline.symbols.length} symbols): ${shown.join(", ")}${extra}]`;
+    }
+  }
 
   return `${header}\n\n${selected.join("\n")}${footer}`;
 }

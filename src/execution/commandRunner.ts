@@ -27,6 +27,7 @@ export interface RunCommandOptions {
   limits: ExecutionLimits;
   backgroundAfterMs?: number;
   processManager?: ProcessManager;
+  envOverrides?: Record<string, string>;
 }
 
 let activeCommands = 0;
@@ -66,7 +67,7 @@ export function upgradeWindowsPowerShell(shell: string | undefined): string | un
 }
 
 export async function runShellCommand(options: RunCommandOptions): Promise<CommandRunResult> {
-  const { command, cwd, timeoutMs, shell, limits, backgroundAfterMs, processManager } = options;
+  const { command, cwd, timeoutMs, shell, limits, backgroundAfterMs, processManager, envOverrides } = options;
   const started = Date.now();
 
   if (activeCommands >= limits.maxConcurrentCommands) {
@@ -93,7 +94,8 @@ export async function runShellCommand(options: RunCommandOptions): Promise<Comma
       limits,
       started,
       backgroundAfterMs,
-      processManager
+      processManager,
+      envOverrides
     );
   } finally {
     activeCommands--;
@@ -108,7 +110,8 @@ async function runShellCommandInner(
   limits: ExecutionLimits,
   started: number,
   backgroundAfterMs?: number,
-  processManager?: ProcessManager
+  processManager?: ProcessManager,
+  envOverrides?: Record<string, string>
 ): Promise<CommandRunResult> {
   const useShell = upgradeWindowsPowerShell(shell ?? (process.platform === "win32" ? undefined : "/bin/sh"));
   const isExplicitWinCmd = Boolean(useShell && /(?:^|[/\\])cmd(?:\.exe)?$/i.test(useShell));
@@ -133,7 +136,7 @@ async function runShellCommandInner(
       cwd,
       windowsHide: true,
       windowsVerbatimArguments: useWinCmd,
-      env: sanitizedEnv(),
+      env: sanitizedEnv(envOverrides),
       shell: false,
     }) as ChildProcessWithoutNullStreams;
 
@@ -283,7 +286,7 @@ function finalizeOutput(
   };
 }
 
-function sanitizedEnv(): NodeJS.ProcessEnv {
+function sanitizedEnv(overrides?: Record<string, string>): NodeJS.ProcessEnv {
   const allow = [
     "PATH",
     "Path",
@@ -315,6 +318,16 @@ function sanitizedEnv(): NodeJS.ProcessEnv {
   for (const key of allow) {
     if (process.env[key] !== undefined) {
       env[key] = process.env[key];
+    }
+  }
+  if (overrides) {
+    for (const [k, v] of Object.entries(overrides)) {
+      if (k.toUpperCase() === "PATH") {
+        delete env.Path;
+        env.PATH = v;
+      } else {
+        env[k] = v;
+      }
     }
   }
   env.CI = "true";

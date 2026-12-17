@@ -5,7 +5,6 @@ import { registerEditTools } from "./editTools.js";
 import { registerGitTools } from "./gitTools.js";
 import { registerContextTools } from "./contextTools.js";
 import { registerExecutionTools } from "./executionTools.js";
-import { registerLspTools } from "./lspTools.js";
 import { registerDiscoveryTools } from "./discoveryTools.js";
 import { registerSemanticTools } from "./semanticTools.js";
 import { registerSkillsTools } from "./skillsTools.js";
@@ -21,9 +20,8 @@ export function registerMcpTools(server: McpServer, ctx: ToolHandlersContext): v
   registerGitTools(server, ctx);
   registerContextTools(server, ctx);
   registerExecutionTools(server, ctx);
-  registerLspTools(server, ctx);
   registerDiscoveryTools(server, ctx);
-  registerSemanticTools(server, ctx, ctx.services.editHistory);
+  registerSemanticTools(server, ctx);
   registerSkillsTools(server, ctx);
   registerMediaTools(server, ctx);
   registerAgentTools(server, ctx);

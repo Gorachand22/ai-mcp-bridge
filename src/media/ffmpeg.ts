@@ -81,7 +81,7 @@ export interface MediaProbe {
 }
 
 export async function probeMedia(absPath: string): Promise<MediaProbe | null> {
-  const res = await runProc("ffprobe", ["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", absPath], 15_000);
+  const res = await runProc("ffprobe", ["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", absPath], 30_000);
   if (res.code !== 0 || !res.stdout.trim()) return null;
   try {
     const parsed = JSON.parse(res.stdout) as {

@@ -17,7 +17,12 @@ export async function authorizeCommand(
       classification.reason ?? "Command is not allowed."
     );
   }
-  if (classification.risk === "approval") {
+  const mustCheckPermission =
+    classification.risk === "approval" ||
+    permissions.isStrictMode() ||
+    permissions.getToolPolicy(toolName) === "needs_approval";
+
+  if (mustCheckPermission) {
     const decision = await permissions.requestCommandPermission(
       command,
       toolName,

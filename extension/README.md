@@ -2,7 +2,7 @@
 
 Turn ChatGPT, Claude.ai, Gemini or any MCP client into a coding agent that works in the folder you have open.
 
-- **61 built-in tools:** reading and surgical editing, shell and background processes, tests, git, TypeScript LSP, semantic symbol edits, image/audio/video of any size, a `wait_for` tool that keeps web agents working through long builds, whole-operation undo, and persistent project memory and tasks.
+- **23 consolidated built-in tools (20 core + 3 Hub discovery):** targeted file reading, surgical/line/patch/symbol editing, isolated command `sandbox`, `dry_run` previews, background processes, tests, git, TypeScript LSP, Python AST/Ruff diagnostics, image/audio/video of any size, `wait_for`, whole-operation undo, and persistent project memory and tasks.
 - **Secure remote access:** OAuth 2.1 with per-client revocable tokens for ChatGPT and Claude.ai connectors, Bearer tokens for local clients, and rate limiting.
 - **Ask mode:** risky actions (shell commands, deletes, sensitive files) wait for you to click Allow in VS Code.
 - **Local MCP Hub:** connect other MCP servers (browser automation, etc.) and expose them through three lightweight discovery tools.

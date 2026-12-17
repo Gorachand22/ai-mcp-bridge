@@ -19,7 +19,7 @@ export function applySurgicalEdit(
   replaceAll = false
 ): SurgicalEditResult {
   if (!oldString) {
-    throw new Error("old_string must not be empty for edit_file. Use create_file for new files.");
+    throw new Error("old_string must not be empty for edit_file. Use write_file for new files.");
   }
   if (oldString === newString) {
     throw new Error("old_string and new_string must be different.");
@@ -59,9 +59,14 @@ export function applySurgicalEdit(
         "old_string not found in file. Read the relevant lines first and include exact surrounding context."
       );
     }
+    const rebasedNew = rebaseBlockIndentation(
+      normalizedNew.split("\n"),
+      normalizedOld.split("\n"),
+      matched.matchedLines
+    ).join("\n");
     updated =
       normalizedContent.slice(0, matched.start) +
-      normalizedNew +
+      rebasedNew +
       normalizedContent.slice(matched.end);
     replacements = 1;
   }
@@ -92,10 +97,78 @@ function countOccurrences(haystack: string, needle: string): number {
   return count;
 }
 
+function leadingWhitespace(line: string): string {
+  return line.match(/^[ \t]*/)?.[0] ?? "";
+}
+
+function detectSpaceIndentUnit(lines: string[]): number {
+  let minUnit = 0;
+  for (const line of lines) {
+    if (line.trim() === "" || line.includes("\t")) continue;
+    const len = leadingWhitespace(line).length;
+    if (len > 0 && (minUnit === 0 || len < minUnit)) {
+      minUnit = len;
+    }
+  }
+  return minUnit === 2 || minUnit === 4 ? minUnit : 4;
+}
+
+function shiftLineIndent(
+  line: string,
+  fromBase: string,
+  toBase: string,
+  fromUnit: number
+): string {
+  if (line.trim() === "") return "";
+  if (fromBase === "") {
+    return toBase + line;
+  }
+  if (line.startsWith(fromBase)) {
+    const rest = line.slice(fromBase.length);
+    if (toBase.includes("\t") && !fromBase.includes("\t") && /^ +/.test(rest)) {
+      const extraSpaces = leadingWhitespace(rest).length;
+      const levels = Math.round(extraSpaces / fromUnit);
+      return toBase + "\t".repeat(levels) + rest.slice(extraSpaces);
+    }
+    return toBase + rest;
+  }
+  const lineIndent = leadingWhitespace(line);
+  if (!lineIndent.includes("\t") && !fromBase.includes("\t") && !toBase.includes("\t")) {
+    const targetLen = Math.max(0, toBase.length + (lineIndent.length - fromBase.length));
+    return " ".repeat(targetLen) + line.slice(lineIndent.length);
+  }
+  return line;
+}
+
+export function rebaseBlockIndentation(
+  newLines: string[],
+  oldLines: string[],
+  matchedFileLines: string[]
+): string[] {
+  const oldAnchor = oldLines.findIndex((l) => l.trim() !== "");
+  if (oldAnchor === -1) return newLines;
+  const newAnchor = newLines.findIndex((l) => l.trim() !== "");
+  if (newAnchor === -1) return newLines;
+
+  const fileBase = leadingWhitespace(matchedFileLines[oldAnchor] ?? "");
+  const oldBase = leadingWhitespace(oldLines[oldAnchor] ?? "");
+  if (fileBase === oldBase) return newLines;
+
+  const newBase = leadingWhitespace(newLines[newAnchor] ?? "");
+  // If caller already matched the file's exact indentation on new_string, keep it verbatim.
+  if (newBase === fileBase && fileBase !== "") {
+    return newLines;
+  }
+  const effectiveFrom =
+    newBase === oldBase || (oldBase !== "" && newBase.startsWith(oldBase)) ? oldBase : newBase;
+  const unit = detectSpaceIndentUnit([...oldLines, ...newLines]);
+  return newLines.map((line) => shiftLineIndent(line, effectiveFrom, fileBase, unit));
+}
+
 function findLineTrimmedMatch(
   content: string,
   search: string
-): { start: number; end: number } | undefined {
+): { start: number; end: number; matchedLines: string[] } | undefined {
   const contentLines = content.split("\n");
   const searchLines = search.split("\n");
   if (searchLines.length === 0 || searchLines.length > contentLines.length) {
@@ -103,7 +176,7 @@ function findLineTrimmedMatch(
   }
 
   const trimmedSearch = searchLines.map((l) => l.trim());
-  const matches: Array<{ start: number; end: number }> = [];
+  const matches: Array<{ start: number; end: number; matchedLines: string[] }> = [];
 
   for (let i = 0; i <= contentLines.length - searchLines.length; i++) {
     let allMatch = true;
@@ -122,7 +195,7 @@ function findLineTrimmedMatch(
       for (let k = 0; k < searchLines.length; k++) {
         end += contentLines[i + k].length + (k < searchLines.length - 1 ? 1 : 0);
       }
-      matches.push({ start, end });
+      matches.push({ start, end, matchedLines: contentLines.slice(i, i + searchLines.length) });
       if (matches.length > 1) {
         return undefined; // Ambiguous
       }
@@ -271,11 +344,16 @@ export function applyPatchHunks(content: string, hunks: PatchHunk[]): string {
     }
 
     let matchIdx = findSubsequence(lines, oldSeq, searchStart, false);
+    let exactMatch = matchIdx !== -1;
     if (matchIdx === -1 && searchStart > 0) {
       matchIdx = findSubsequence(lines, oldSeq, 0, false);
+      exactMatch = matchIdx !== -1;
     }
     if (matchIdx === -1) {
       matchIdx = findSubsequence(lines, oldSeq, searchStart, true);
+    }
+    if (matchIdx === -1 && searchStart > 0) {
+      matchIdx = findSubsequence(lines, oldSeq, 0, true);
     }
     if (matchIdx === -1) {
       throw new Error(
@@ -283,15 +361,134 @@ export function applyPatchHunks(content: string, hunks: PatchHunk[]): string {
       );
     }
 
+    let resolvedNewSeq: string[];
+    if (exactMatch) {
+      resolvedNewSeq = newSeq;
+    } else {
+      resolvedNewSeq = buildRebasedPatchReplacement(
+        hunk.lines,
+        lines.slice(matchIdx, matchIdx + oldSeq.length)
+      );
+    }
+
     lines = [
       ...lines.slice(0, matchIdx),
-      ...newSeq,
+      ...resolvedNewSeq,
       ...lines.slice(matchIdx + oldSeq.length),
     ];
   }
 
   const joined = lines.join("\n");
   return useCrlf ? joined.replace(/\n/g, "\r\n") : joined;
+}
+
+/**
+ * In a trimmed fallback hunk match, never overwrite unchanged context lines (' ') with
+ * potentially stripped/drifted patch indentation, and rebase '+' lines to the file's
+ * actual anchor indentation when needed.
+ */
+function buildRebasedPatchReplacement(
+  hunkLines: PatchHunk["lines"],
+  matchedOldLines: string[]
+): string[] {
+  // Choose anchor preferring '-' lines (whose prefix isn't stripped by parseBeginPatch), else ' ' lines.
+  let anchorFileIndent = "";
+  let anchorPatchIndent = "";
+  let foundAnchor = false;
+  let oldOffset = 0;
+
+  for (const hl of hunkLines) {
+    if (hl.kind === "-") {
+      if (hl.text.trim() !== "") {
+        anchorFileIndent = leadingWhitespace(matchedOldLines[oldOffset] ?? "");
+        anchorPatchIndent = leadingWhitespace(hl.text);
+        foundAnchor = true;
+        break;
+      }
+      oldOffset++;
+    } else if (hl.kind === " ") {
+      oldOffset++;
+    }
+  }
+  if (!foundAnchor) {
+    oldOffset = 0;
+    for (const hl of hunkLines) {
+      if (hl.kind === " ") {
+        if (hl.text.trim() !== "") {
+          anchorFileIndent = leadingWhitespace(matchedOldLines[oldOffset] ?? "");
+          anchorPatchIndent = leadingWhitespace(hl.text);
+          foundAnchor = true;
+          break;
+        }
+        oldOffset++;
+      } else if (hl.kind === "-") {
+        oldOffset++;
+      }
+    }
+  }
+
+  const addedLines = hunkLines.filter((l) => l.kind === "+" && l.text.trim() !== "");
+  const firstAddedIndent = addedLines.length > 0 ? leadingWhitespace(addedLines[0]!.text) : "";
+  const addedAlreadyMatchesFile =
+    foundAnchor && anchorFileIndent !== "" && firstAddedIndent === anchorFileIndent;
+  const unit = detectSpaceIndentUnit([
+    ...matchedOldLines,
+    ...hunkLines.map((l) => l.text),
+  ]);
+
+  const out: string[] = [];
+  oldOffset = 0;
+  for (const hl of hunkLines) {
+    if (hl.kind === " ") {
+      out.push(matchedOldLines[oldOffset] ?? hl.text);
+      oldOffset++;
+    } else if (hl.kind === "-") {
+      oldOffset++;
+    } else {
+      if (!foundAnchor || addedAlreadyMatchesFile || anchorFileIndent === anchorPatchIndent) {
+        out.push(hl.text);
+      } else {
+        const effFrom =
+          firstAddedIndent === anchorPatchIndent ||
+          (anchorPatchIndent !== "" && firstAddedIndent.startsWith(anchorPatchIndent))
+            ? anchorPatchIndent
+            : firstAddedIndent;
+        out.push(shiftLineIndent(hl.text, effFrom, anchorFileIndent, unit));
+      }
+    }
+  }
+  return out;
+}
+
+/** Compact line-level diff preview for dry_run responses. */
+export function buildCompactDiff(before: string, after: string, maxLines = 60): string {
+  const a = before.replace(/\r\n/g, "\n").split("\n");
+  const b = after.replace(/\r\n/g, "\n").split("\n");
+  const lines: string[] = [];
+  const max = Math.max(a.length, b.length);
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  let endA = a.length - 1;
+  let endB = b.length - 1;
+  while (endA >= start && endB >= start && a[endA] === b[endB]) {
+    endA--;
+    endB--;
+  }
+  if (start === a.length && start === b.length) {
+    return "(no content changes)";
+  }
+  const ctxBefore = Math.max(0, start - 2);
+  const ctxAfterA = Math.min(a.length - 1, endA + 2);
+  const ctxAfterB = Math.min(b.length - 1, endB + 2);
+  lines.push(`@@ -${ctxBefore + 1},${Math.max(0, ctxAfterA - ctxBefore + 1)} +${ctxBefore + 1},${Math.max(0, ctxAfterB - ctxBefore + 1)} @@ (total ${max} lines)`);
+  for (let i = ctxBefore; i < start; i++) lines.push(` ${a[i]}`);
+  for (let i = start; i <= endA; i++) lines.push(`-${a[i]}`);
+  for (let i = start; i <= endB; i++) lines.push(`+${b[i]}`);
+  for (let i = endB + 1; i <= ctxAfterB; i++) lines.push(` ${b[i]}`);
+  if (lines.length > maxLines) {
+    return `${lines.slice(0, maxLines).join("\n")}\n... (${lines.length - maxLines} more diff lines)`;
+  }
+  return lines.join("\n");
 }
 
 function findSubsequence(

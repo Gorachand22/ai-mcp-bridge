@@ -12,17 +12,45 @@ import {
   pathIsExistingFile,
 } from "../workspace/directories.js";
 import {
+  insertAroundSymbol,
+  renameWorkspaceSymbol,
+  replaceSymbolBody,
+} from "../semantic/symbolEngine.js";
+import {
   applyMultiSurgicalEdit,
   applyPatchHunks,
   applySurgicalEdit,
+  buildCompactDiff,
   editFileLines,
   parseBeginPatch,
 } from "../workspace/editing.js";
-import { normalizeRelativePath } from "../security/sensitivePathDetector.js";
-import { okText } from "./response.js";
+import {
+  checkContentDiagnostics,
+  formatDiagnosticsSummary,
+  type FileDiagnostic,
+} from "../diagnostics/syntaxChecker.js";
+import { isSupportedTsFile } from "../lsp/tsLanguageService.js";
+import { isSensitivePath, normalizeRelativePath } from "../security/sensitivePathDetector.js";
+import { okCompactJson, okText } from "./response.js";
 import { isLikelyBinaryBuffer } from "../filesystem/binary.js";
 import type { EditSnapshot } from "../workspace/editing.js";
 import { okJson, runTool, type ToolHandlersContext } from "./toolRuntime.js";
+
+async function checkEditedDiagnostics(
+  ctx: ToolHandlersContext,
+  resolved: { displayPath: string; relativePath: string; fs: { root: string; absolutePathForRelative(p: string): string } },
+  content: string,
+  virtual: boolean
+): Promise<FileDiagnostic[]> {
+  return checkContentDiagnostics(
+    ctx,
+    resolved.displayPath,
+    resolved.fs.root,
+    resolved.fs.absolutePathForRelative(resolved.relativePath),
+    content,
+    { virtual }
+  );
+}
 
 export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): void {
   const security = () => ctx.services.security;
@@ -31,22 +59,47 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
   server.registerTool(
     "write_file",
     {
-      description: "Overwrite a whole file (create_if_missing to create). Prefer edit_file for partial changes.",
+      description:
+        "Create or overwrite a workspace file (parent folders auto-created). Pass create_only: true to fail if it exists, or overwrite_only: true to fail if missing. dry_run: true previews diff & diagnostics.",
       inputSchema: {
         path: z.string(),
         content: z.string(),
-        create_if_missing: z.boolean().optional().describe("Create if missing"),
+        create_only: z.boolean().optional().describe("Fail with FILE_ALREADY_EXISTS if target exists"),
+        overwrite_only: z.boolean().optional().describe("Fail with FILE_NOT_FOUND if target does not exist"),
+        create_if_missing: z.boolean().optional().describe("Legacy alias (default true; pass false for overwrite_only)"),
+        dry_run: z.boolean().optional().describe("Preview diff and diagnostics without writing to disk"),
       },
     },
-    async ({ path: filePath, content, create_if_missing }) => {
+    async ({ path: filePath, content, create_only, overwrite_only, create_if_missing, dry_run }) => {
       return runTool(ctx, "write_file", filePath, async () => {
         security().assertWriteSize(content);
         const resolved = await security().resolvePath(filePath);
         const snapshot = await resolved.fs.readFileIfExists(resolved.relativePath);
+        if (snapshot === undefined && (overwrite_only || create_if_missing === false)) {
+          throw new BridgeError("FILE_NOT_FOUND", "File not found.");
+        }
+        if (snapshot === undefined && (await directoryExists(resolved.fs, resolved.relativePath))) {
+          throw new BridgeError("FILE_IS_DIRECTORY", "Target path is an existing directory.");
+        }
+        if (snapshot !== undefined && create_only) {
+          throw new BridgeError("FILE_ALREADY_EXISTS", "File already exists. Omit create_only or use edit_file.");
+        }
+
+        if (dry_run) {
+          const sensitive = isSensitivePath(resolved.displayPath);
+          const diags = sensitive ? [] : await checkEditedDiagnostics(ctx, resolved, content, true);
+          return okCompactJson({
+            dryRun: true,
+            action: snapshot === undefined ? "create" : "overwrite",
+            path: resolved.displayPath,
+            bytes: Buffer.byteLength(content, "utf8"),
+            valid: diags.every((d) => d.severity !== "error"),
+            diagnostics: diags,
+            diff: sensitive ? "[redacted: sensitive path]" : buildCompactDiff(snapshot ?? "", content),
+          });
+        }
+
         if (snapshot === undefined) {
-          if (!create_if_missing) {
-            throw new BridgeError("FILE_NOT_FOUND", "File not found. Use create_file or pass create_if_missing: true.");
-          }
           const decision = await ctx.permissions.requestCreatePermission(resolved.displayPath);
           if (decision === "deny") {
             throw new BridgeError("USER_PERMISSION_DENIED", "Create denied by policy.");
@@ -55,6 +108,9 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
           const parents =
             parentDir && parentDir !== "." ? await missingDirectoryChain(resolved.fs, parentDir) : [];
           await resolved.fs.createFileWithParentsAtomic(resolved.relativePath, content, parents);
+          if (isSupportedTsFile(resolved.displayPath)) {
+            ctx.services.lsp.invalidateRoot(resolved.fs.root);
+          }
           editHistory.record({
             path: resolved.displayPath,
             previousContent: null,
@@ -63,7 +119,10 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
             timestamp: Date.now(),
           });
           ctx.services.context.recordAutomaticFact(`${resolved.displayPath} created`);
-          return okText(`Created ${resolved.displayPath} (sha256:${contentSha256(content).slice(0, 12)})`);
+          const diags = await checkEditedDiagnostics(ctx, resolved, content, false);
+          return okText(
+            `Created ${resolved.displayPath} (sha256:${contentSha256(content).slice(0, 12)})${formatDiagnosticsSummary(diags)}`
+          );
         }
 
         const contentHashBefore = contentSha256(snapshot);
@@ -86,7 +145,10 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
           timestamp: Date.now(),
         });
         ctx.services.context.recordAutomaticFact(`${resolved.displayPath} modified`);
-        return okText(`Wrote ${resolved.displayPath} (sha256:${contentSha256(content).slice(0, 12)})`);
+        const diags = await checkEditedDiagnostics(ctx, resolved, content, false);
+        return okText(
+          `Wrote ${resolved.displayPath} (sha256:${contentSha256(content).slice(0, 12)})${formatDiagnosticsSummary(diags)}`
+        );
       });
     }
   );
@@ -94,37 +156,110 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
   server.registerTool(
     "edit_file",
     {
-      description: "Replace exact text: old_string/new_string, or edits[] applied atomically. expected_hash (from read_file) rejects stale edits.",
+      description:
+        "Surgical workspace edits with auto-indentation & diagnostics: (1) old_string/new_string or edits[] + expected_hash; (2) start_line/end_line/new_content; (3) patch_text (multi-file Begin/End Patch); (4) symbol_action ('replace'|'insert_before'|'insert_after'|'rename'). Pass dry_run: true to preview diff & diagnostics.",
       inputSchema: {
-        path: z.string(),
-        old_string: z.string().optional().describe("Exact text to replace"),
+        path: z.string().optional().describe("Target workspace-relative file (required except with patch_text)"),
+        old_string: z.string().optional().describe("Exact text block to replace"),
         new_string: z.string().optional().describe("Replacement text"),
-        replace_all: z.boolean().optional().describe("Default false"),
+        replace_all: z.boolean().optional().describe("Replace all occurrences (default false)"),
         edits: z
           .array(
             z.object({
-              old_string: z.string().describe("Exact text block to replace"),
-              new_string: z.string().describe("Replacement text"),
+              old_string: z.string(),
+              new_string: z.string(),
               replace_all: z.boolean().optional(),
             })
           )
           .min(1)
           .optional()
-          .describe("Atomic edits, applied in order"),
-        expected_hash: z.string().optional().describe("Hash from read_file"),
+          .describe("Atomic ordered replacements in the file"),
+        expected_hash: z.string().optional().describe("sha256 hash prefix from read_file"),
+        start_line: z.number().int().positive().optional().describe("1-based start line for line-range mode"),
+        end_line: z.number().int().nonnegative().optional().describe("1-based inclusive end line (or start_line - 1 to insert)"),
+        new_content: z.string().optional().describe("Replacement text for line-range mode"),
+        patch_text: z.string().optional().describe("Multi-file '*** Begin Patch' ... '*** End Patch' payload"),
+        symbol_action: z
+          .enum(["replace", "insert_before", "insert_after", "rename"])
+          .optional()
+          .describe("Semantic symbol edit mode"),
+        symbol: z.string().optional().describe("Symbol name path (e.g. 'fn' or 'Class/method') for symbol_action"),
+        name_path: z.string().optional().describe("Alias for symbol"),
+        body: z.string().optional().describe("Replacement/inserted code block for symbol_action"),
+        new_name: z.string().optional().describe("New name for symbol_action='rename'"),
+        dry_run: z.boolean().optional().describe("Preview diff and diagnostics without modifying disk"),
       },
     },
-    async ({ path: filePath, old_string, new_string, replace_all, edits, expected_hash }) => {
-      return runTool(ctx, "edit_file", filePath, async () => {
+    async (args) => {
+      if (args.patch_text !== undefined) {
+        return runTool(ctx, "edit_file", "(patch)", () =>
+          applyPatchPayload(ctx, editHistory, args.patch_text!, args.dry_run)
+        );
+      }
+
+      const filePath = args.path?.trim();
+      if (!filePath) {
+        return runTool(ctx, "edit_file", "(missing path)", async () => {
+          throw new BridgeError("INVALID_ARGUMENT", "path is required unless patch_text is provided.");
+        });
+      }
+
+      if (args.symbol_action) {
+        const sym = (args.symbol ?? args.name_path ?? "").trim();
+        return runTool(ctx, "edit_file", `${filePath}#${sym || args.symbol_action}`, async () => {
+          if (!sym) {
+            throw new BridgeError("INVALID_ARGUMENT", "symbol (or name_path) is required with symbol_action.");
+          }
+          if (args.symbol_action === "rename") {
+            const nextName = (args.new_name ?? args.new_string ?? "").trim();
+            if (!nextName) {
+              throw new BridgeError("INVALID_ARGUMENT", "new_name is required for symbol_action='rename'.");
+            }
+            const res = await renameWorkspaceSymbol(ctx, editHistory, {
+              name_path: sym,
+              relative_path: filePath,
+              new_name: nextName,
+              dry_run: args.dry_run,
+            });
+            return okCompactJson(res);
+          }
+          const codeBlock = args.body ?? args.new_content ?? args.new_string;
+          if (codeBlock === undefined) {
+            throw new BridgeError("INVALID_ARGUMENT", "body (or new_string) is required with symbol_action.");
+          }
+          if (args.symbol_action === "replace") {
+            const res = await replaceSymbolBody(ctx, editHistory, {
+              name_path: sym,
+              relative_path: filePath,
+              body: codeBlock,
+              dry_run: args.dry_run,
+            });
+            return okCompactJson(res);
+          }
+          const res = await insertAroundSymbol(ctx, editHistory, {
+            name_path: sym,
+            relative_path: filePath,
+            body: codeBlock,
+            position: args.symbol_action === "insert_before" ? "before" : "after",
+            dry_run: args.dry_run,
+          });
+          return okCompactJson(res);
+        });
+      }
+
+      const targetLabel =
+        args.start_line !== undefined ? `${filePath}:${args.start_line}-${args.end_line ?? args.start_line}` : filePath;
+
+      return runTool(ctx, "edit_file", targetLabel, async () => {
         const resolved = await security().resolvePath(filePath);
         const snapshot = await resolved.fs.readFileIfExists(resolved.relativePath);
         if (snapshot === undefined) {
-          throw new BridgeError("FILE_NOT_FOUND", "File not found. Use create_file to create new files.");
+          throw new BridgeError("FILE_NOT_FOUND", "File not found. Use write_file to create new files.");
         }
 
         const contentHashBefore = contentSha256(snapshot);
-        if (expected_hash?.trim()) {
-          const want = expected_hash.trim().toLowerCase();
+        if (args.expected_hash?.trim()) {
+          const want = args.expected_hash.trim().toLowerCase();
           if (!contentHashBefore.toLowerCase().startsWith(want)) {
             throw new BridgeError(
               "FILE_CONFLICT",
@@ -133,19 +268,83 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
           }
         }
 
-        const edited = edits?.length
-          ? applyMultiSurgicalEdit(snapshot, edits)
+        if (args.start_line !== undefined) {
+          const endLine = args.end_line ?? args.start_line;
+          const lineContent = args.new_content ?? args.new_string ?? "";
+          const edited = editFileLines(snapshot, args.start_line, endLine, lineContent);
+          security().assertWriteSize(edited.newContent);
+
+          if (args.dry_run) {
+            const sensitive = isSensitivePath(resolved.displayPath);
+            const diags = sensitive ? [] : await checkEditedDiagnostics(ctx, resolved, edited.newContent, true);
+            return okCompactJson({
+              dryRun: true,
+              path: resolved.displayPath,
+              startLine: args.start_line,
+              endLine,
+              valid: diags.every((d) => d.severity !== "error"),
+              diagnostics: diags,
+              diff: sensitive ? "[redacted: sensitive path]" : buildCompactDiff(snapshot, edited.newContent),
+            });
+          }
+
+          const decision = await ctx.permissions.requestWritePermission(
+            resolved.displayPath,
+            snapshot,
+            edited.newContent,
+            "edit_file"
+          );
+          if (decision === "deny") {
+            throw new BridgeError("USER_PERMISSION_DENIED", "Line edit denied by policy.");
+          }
+
+          await resolved.fs.writeFileAtomic(resolved.relativePath, edited.newContent, {
+            expectedContentHash: contentHashBefore,
+          });
+          editHistory.record({
+            path: resolved.displayPath,
+            previousContent: snapshot,
+            existed: true,
+            tool: "edit_file",
+            timestamp: Date.now(),
+          });
+          ctx.services.context.recordAutomaticFact(
+            `${resolved.displayPath} lines ${args.start_line}-${endLine} edited`
+          );
+          const diags = await checkEditedDiagnostics(ctx, resolved, edited.newContent, false);
+          return okText(
+            `Edited lines ${args.start_line}-${endLine} in ${resolved.displayPath} (+${edited.additions}/-${edited.removals} lines, sha256:${contentSha256(edited.newContent).slice(0, 12)})${formatDiagnosticsSummary(diags)}`
+          );
+        }
+
+        const edited = args.edits?.length
+          ? applyMultiSurgicalEdit(snapshot, args.edits)
           : (() => {
-              if (old_string === undefined || new_string === undefined) {
+              if (args.old_string === undefined || args.new_string === undefined) {
                 throw new BridgeError(
                   "INVALID_ARGUMENT",
-                  "Provide either (old_string and new_string) or edits[]."
+                  "Provide (old_string + new_string), edits[], start_line, patch_text, or symbol_action."
                 );
               }
-              return applySurgicalEdit(snapshot, old_string, new_string, replace_all ?? false);
+              return applySurgicalEdit(snapshot, args.old_string, args.new_string, args.replace_all ?? false);
             })();
 
         security().assertWriteSize(edited.newContent);
+
+        if (args.dry_run) {
+          const sensitive = isSensitivePath(resolved.displayPath);
+          const diags = sensitive ? [] : await checkEditedDiagnostics(ctx, resolved, edited.newContent, true);
+          return okCompactJson({
+            dryRun: true,
+            path: resolved.displayPath,
+            replacements: edited.replacements,
+            additions: edited.additions,
+            removals: edited.removals,
+            valid: diags.every((d) => d.severity !== "error"),
+            diagnostics: diags,
+            diff: sensitive ? "[redacted: sensitive path]" : buildCompactDiff(snapshot, edited.newContent),
+          });
+        }
 
         const decision = await ctx.permissions.requestWritePermission(
           resolved.displayPath,
@@ -169,209 +368,175 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
         });
         ctx.services.context.recordAutomaticFact(`${resolved.displayPath} edited`);
         const newHash = contentSha256(edited.newContent).slice(0, 12);
+        const diags = await checkEditedDiagnostics(ctx, resolved, edited.newContent, false);
         return okText(
-          `Edited ${resolved.displayPath} (${edited.replacements} replacement(s), +${edited.additions}/-${edited.removals} lines, sha256:${newHash})`
+          `Edited ${resolved.displayPath} (${edited.replacements} replacement(s), +${edited.additions}/-${edited.removals} lines, sha256:${newHash})${formatDiagnosticsSummary(diags)}`
         );
       });
     }
   );
 
   server.registerTool(
-    "edit_lines",
+    "manage_fs",
     {
-      description: "Replace lines start_line..end_line (1-based, inclusive). end_line = start_line - 1 inserts.",
+      description:
+        "Manage files & folders: mkdir (path, parents auto-created), move (from, to), delete_file (path, undoable <=2MB), delete_dir (path). Supports dry_run: true.",
       inputSchema: {
-        path: z.string(),
-        start_line: z.number().int().positive().describe("1-based start line"),
-        end_line: z.number().int().nonnegative().describe("1-based inclusive end line (or start_line - 1 for pure insert)"),
-        new_content: z.string().describe("Replacement text (empty string deletes the line range)"),
+        action: z.enum(["mkdir", "move", "delete_file", "delete_dir"]).describe("Filesystem action"),
+        path: z.string().optional().describe("Target workspace-relative path (for mkdir, delete_file, delete_dir; or source fallback for move)"),
+        from: z.string().optional().describe("Source path for action='move'"),
+        to: z.string().optional().describe("Destination path for action='move'"),
+        dry_run: z.boolean().optional().describe("Validate/preview without modifying disk"),
       },
     },
-    async ({ path: filePath, start_line, end_line, new_content }) => {
-      return runTool(ctx, "edit_lines", `${filePath}:${start_line}-${end_line}`, async () => {
-        const resolved = await security().resolvePath(filePath);
-        const snapshot = await resolved.fs.readFileIfExists(resolved.relativePath);
-        if (snapshot === undefined) {
-          throw new BridgeError("FILE_NOT_FOUND", "File not found.");
+    async ({ action, path: targetPath, from, to, dry_run }) => {
+      const label = action === "move" ? `${from ?? targetPath ?? "?"} -> ${to ?? "?"}` : targetPath ?? "(missing)";
+      return runTool(ctx, "manage_fs", label, async () => {
+        if (action === "mkdir") {
+          const dirPath = targetPath?.trim();
+          if (!dirPath) throw new BridgeError("INVALID_ARGUMENT", "path is required for action='mkdir'.");
+          const resolved = await security().resolvePath(dirPath);
+          if (await pathIsExistingFile(resolved.fs, resolved.relativePath)) {
+            throw new BridgeError("PATH_IS_FILE", "Cannot create directory because the target path is an existing file.");
+          }
+          if (await directoryExists(resolved.fs, resolved.relativePath)) {
+            return okText("Directory already exists.");
+          }
+          if (dry_run) {
+            return okCompactJson({ dryRun: true, action: "mkdir", path: resolved.displayPath, valid: true });
+          }
+          const decision = await ctx.permissions.requestCreateDirectoryPermission(resolved.displayPath);
+          if (decision === "deny") {
+            throw new BridgeError("USER_PERMISSION_DENIED", "Directory creation denied by policy.");
+          }
+          const directoriesToCreate = await missingDirectoryChain(resolved.fs, resolved.relativePath);
+          if (directoriesToCreate.length === 0) {
+            return okText("Directory already exists.");
+          }
+          await resolved.fs.createDirectoriesAtomic(directoriesToCreate);
+          return okText(`Successfully created directory ${resolved.displayPath}`);
         }
-        const edited = editFileLines(snapshot, start_line, end_line, new_content);
-        security().assertWriteSize(edited.newContent);
 
-        const contentHashBefore = contentSha256(snapshot);
-        const decision = await ctx.permissions.requestWritePermission(
-          resolved.displayPath,
-          snapshot,
-          edited.newContent,
-          "edit_lines"
-        );
+        if (action === "move") {
+          const srcInput = (from ?? targetPath)?.trim();
+          const dstInput = to?.trim();
+          if (!srcInput || !dstInput) {
+            throw new BridgeError("INVALID_ARGUMENT", "from and to are required for action='move'.");
+          }
+          security().assertNotProtected(srcInput, "delete");
+          const src = await security().resolvePath(srcInput);
+          const dst = ctx.workspace.pickRootForRelative(dstInput);
+          if (src.rootName !== dst.rootName) {
+            throw new BridgeError("OPERATION_NOT_SUPPORTED", "Cross-root move is not supported.");
+          }
+          await dst.fs.resolveRelativePath(dst.relativePath);
+          if (dry_run) {
+            const srcExists =
+              (await src.fs.fileExists(src.relativePath)) || (await directoryExists(src.fs, src.relativePath));
+            if (!srcExists) throw new BridgeError("FILE_NOT_FOUND", `Source path not found: ${srcInput}`);
+            const dstExists =
+              (await dst.fs.fileExists(dst.relativePath)) || (await directoryExists(dst.fs, dst.relativePath));
+            if (dstExists) throw new BridgeError("FILE_ALREADY_EXISTS", `Destination already exists: ${dstInput}`);
+            return okCompactJson({ dryRun: true, action: "move", from: src.displayPath, to: dst.displayPath, valid: true });
+          }
+          const decision = await ctx.permissions.requestMovePermission(src.displayPath, dst.displayPath);
+          if (decision === "deny") {
+            throw new BridgeError("USER_PERMISSION_DENIED", "Move denied by policy.");
+          }
+          await src.fs.movePath(src.relativePath, dst.relativePath);
+          if (isSupportedTsFile(src.displayPath) || isSupportedTsFile(dst.displayPath)) {
+            ctx.services.lsp.invalidateRoot(src.fs.root);
+          }
+          editHistory.record({
+            path: src.displayPath,
+            movedTo: dst.displayPath,
+            previousContent: null,
+            existed: true,
+            tool: "manage_fs",
+            timestamp: Date.now(),
+          });
+          ctx.services.context.recordAutomaticFact(`Moved ${src.displayPath} -> ${dst.displayPath}`);
+          return okText(`Moved ${src.displayPath} -> ${dst.displayPath}`);
+        }
+
+        if (action === "delete_file") {
+          const filePath = targetPath?.trim();
+          if (!filePath) throw new BridgeError("INVALID_ARGUMENT", "path is required for action='delete_file'.");
+          security().assertNotProtected(filePath, "delete");
+          const resolved = await security().resolvePath(filePath);
+          const stat = await resolved.fs.statRelative(resolved.relativePath);
+          if (stat.isDirectory()) {
+            throw new BridgeError("FILE_IS_DIRECTORY", "Use action='delete_dir' to delete directories.");
+          }
+          if (dry_run) {
+            return okCompactJson({
+              dryRun: true,
+              action: "delete_file",
+              path: resolved.displayPath,
+              bytes: stat.size,
+              valid: true,
+            });
+          }
+          const fingerprintBefore = fileStatFingerprint(stat);
+          const decision = await ctx.permissions.requestDeletePermission(resolved.displayPath);
+          if (decision === "deny") {
+            throw new BridgeError("USER_PERMISSION_DENIED", "File deletion denied by policy.");
+          }
+          const statAfter = await resolved.fs.statRelative(resolved.relativePath).catch(() => undefined);
+          if (!statAfter) {
+            throw new BridgeError("FILE_NOT_FOUND", "File no longer exists.");
+          }
+          if (fileStatFingerprint(statAfter) !== fingerprintBefore) {
+            throw new BridgeError(
+              "FILE_CHANGED_DURING_APPROVAL",
+              "File changed while awaiting approval. Deletion was not applied."
+            );
+          }
+          let undoable: string | undefined;
+          if (statAfter.size <= 2 * 1024 * 1024) {
+            const raw = await fs.readFile(path.join(resolved.fs.root, resolved.relativePath)).catch(() => undefined);
+            if (raw && !isLikelyBinaryBuffer(raw)) undoable = raw.toString("utf8");
+          }
+          await resolved.fs.deleteFile(resolved.relativePath);
+          if (isSupportedTsFile(resolved.displayPath)) {
+            ctx.services.lsp.invalidateRoot(resolved.fs.root);
+          }
+          if (undoable !== undefined) {
+            editHistory.record({
+              path: resolved.displayPath,
+              previousContent: undoable,
+              existed: true,
+              tool: "manage_fs",
+              timestamp: Date.now(),
+            });
+          }
+          ctx.services.context.recordAutomaticFact(`${resolved.displayPath} deleted`);
+          return okText(
+            `Successfully deleted ${resolved.displayPath}${undoable === undefined ? " (binary/large file: not undoable)" : " (undo_edit can restore it)"}`
+          );
+        }
+
+        const dirPath = targetPath?.trim();
+        if (!dirPath) throw new BridgeError("INVALID_ARGUMENT", "path is required for action='delete_dir'.");
+        security().assertNotProtected(dirPath, "delete_directory");
+        const resolved = await security().resolvePath(dirPath);
+        const preview = await buildDirectoryDeletePreview(resolved.fs, resolved.relativePath);
+        preview.relativePath = resolved.displayPath;
+        if (dry_run) {
+          return okCompactJson({
+            dryRun: true,
+            action: "delete_dir",
+            ...preview,
+            valid: true,
+          });
+        }
+        const decision = await ctx.permissions.requestDeleteDirectoryPermission(preview);
         if (decision === "deny") {
-          throw new BridgeError("USER_PERMISSION_DENIED", "Line edit denied by policy.");
+          throw new BridgeError("USER_PERMISSION_DENIED", "Directory deletion denied by policy.");
         }
-
-        await resolved.fs.writeFileAtomic(resolved.relativePath, edited.newContent, {
-          expectedContentHash: contentHashBefore,
-        });
-        editHistory.record({
-          path: resolved.displayPath,
-          previousContent: snapshot,
-          existed: true,
-          tool: "edit_lines",
-          timestamp: Date.now(),
-        });
-        ctx.services.context.recordAutomaticFact(`${resolved.displayPath} lines ${start_line}-${end_line} edited`);
-        return okText(
-          `Edited lines ${start_line}-${end_line} in ${resolved.displayPath} (+${edited.additions}/-${edited.removals} lines, sha256:${contentSha256(edited.newContent).slice(0, 12)})`
-        );
-      });
-    }
-  );
-
-  server.registerTool(
-    "apply_patch",
-    {
-      description: "Apply a multi-file patch: '*** Begin Patch' ... '*** End Patch' with '*** Update/Add/Delete File:' sections.",
-      inputSchema: {
-        patch_text: z.string().describe("Full patch text in Begin/End Patch format"),
-      },
-    },
-    async ({ patch_text }) => {
-      return runTool(ctx, "apply_patch", "(patch)", async () => {
-        const ops = parseBeginPatch(patch_text);
-        if (ops.length === 0) {
-          return okText("Patch contained no operations.");
-        }
-
-        const planned: Array<
-          | {
-              kind: "update";
-              displayPath: string;
-              resolved: Awaited<ReturnType<ReturnType<typeof security>["resolvePath"]>>;
-              snapshot: string;
-              newContent: string;
-              hash: string;
-            }
-          | {
-              kind: "add";
-              displayPath: string;
-              resolved: Awaited<ReturnType<ReturnType<typeof security>["resolvePath"]>>;
-              content: string;
-            }
-          | {
-              kind: "delete";
-              displayPath: string;
-              resolved: Awaited<ReturnType<ReturnType<typeof security>["resolvePath"]>>;
-              snapshot: string;
-            }
-        > = [];
-
-        for (const op of ops) {
-          if (op.type === "update") {
-            const resolved = await security().resolvePath(op.path);
-            const snapshot = await resolved.fs.readFileIfExists(resolved.relativePath);
-            if (snapshot === undefined) {
-              throw new BridgeError("FILE_NOT_FOUND", `Patch target not found: ${op.path}`);
-            }
-            const newContent = applyPatchHunks(snapshot, op.hunks);
-            security().assertWriteSize(newContent);
-            const decision = await ctx.permissions.requestWritePermission(
-              resolved.displayPath,
-              snapshot,
-              newContent,
-              "apply_patch"
-            );
-            if (decision === "deny") {
-              throw new BridgeError("USER_PERMISSION_DENIED", `Patch denied for ${resolved.displayPath}.`);
-            }
-            planned.push({
-              kind: "update",
-              displayPath: resolved.displayPath,
-              resolved,
-              snapshot,
-              newContent,
-              hash: contentSha256(snapshot),
-            });
-          } else if (op.type === "add") {
-            security().assertWriteSize(op.content);
-            const resolved = await security().resolvePath(op.path);
-            if (await resolved.fs.fileExists(resolved.relativePath)) {
-              throw new BridgeError("FILE_ALREADY_EXISTS", `File already exists: ${op.path}`);
-            }
-            const decision = await ctx.permissions.requestCreatePermission(resolved.displayPath);
-            if (decision === "deny") {
-              throw new BridgeError("USER_PERMISSION_DENIED", `Patch add denied for ${resolved.displayPath}.`);
-            }
-            planned.push({
-              kind: "add",
-              displayPath: resolved.displayPath,
-              resolved,
-              content: op.content,
-            });
-          } else if (op.type === "delete") {
-            security().assertNotProtected(op.path, "delete");
-            const resolved = await security().resolvePath(op.path);
-            const snapshot = await resolved.fs.readFileIfExists(resolved.relativePath);
-            if (snapshot === undefined) {
-              throw new BridgeError("FILE_NOT_FOUND", `Delete target not found: ${op.path}`);
-            }
-            const decision = await ctx.permissions.requestDeletePermission(resolved.displayPath);
-            if (decision === "deny") {
-              throw new BridgeError("USER_PERMISSION_DENIED", `Patch delete denied for ${resolved.displayPath}.`);
-            }
-            planned.push({
-              kind: "delete",
-              displayPath: resolved.displayPath,
-              resolved,
-              snapshot,
-            });
-          }
-        }
-
-        const summary: string[] = [];
-        for (const item of planned) {
-          if (item.kind === "update") {
-            await item.resolved.fs.writeFileAtomic(item.resolved.relativePath, item.newContent, {
-              expectedContentHash: item.hash,
-            });
-            editHistory.record({
-              path: item.displayPath,
-              previousContent: item.snapshot,
-              existed: true,
-              tool: "apply_patch",
-              timestamp: Date.now(),
-            });
-            summary.push(`M ${item.displayPath}`);
-          } else if (item.kind === "add") {
-            const parentDir = parentDirectoryOf(item.resolved.relativePath);
-            const parents =
-              parentDir && parentDir !== "." ? await missingDirectoryChain(item.resolved.fs, parentDir) : [];
-            await item.resolved.fs.createFileWithParentsAtomic(
-              item.resolved.relativePath,
-              item.content,
-              parents
-            );
-            editHistory.record({
-              path: item.displayPath,
-              previousContent: null,
-              existed: false,
-              tool: "apply_patch",
-              timestamp: Date.now(),
-            });
-            summary.push(`A ${item.displayPath}`);
-          } else if (item.kind === "delete") {
-            await item.resolved.fs.deleteFile(item.resolved.relativePath);
-            editHistory.record({
-              path: item.displayPath,
-              previousContent: item.snapshot,
-              existed: true,
-              tool: "apply_patch",
-              timestamp: Date.now(),
-            });
-            summary.push(`D ${item.displayPath}`);
-          }
-        }
-
-        ctx.services.context.recordAutomaticFact(`Patch applied (${summary.length} file(s))`);
-        return okText(`Patch applied:\n${summary.join("\n")}`);
+        await resolved.fs.deleteDirectoryRecursive(resolved.relativePath);
+        ctx.services.lsp.invalidateRoot(resolved.fs.root);
+        return okText(`Successfully deleted directory ${resolved.displayPath}`);
       });
     }
   );
@@ -469,186 +634,288 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
     return "";
   }
 
-  server.registerTool(
-    "create_file",
-    {
-      description: "Create a file (parent folders included).",
-      inputSchema: {
-        path: z.string(),
-        content: z.string(),
-      },
-    },
-    async ({ path: filePath, content }) => {
-      return runTool(ctx, "create_file", filePath, async () => {
-        security().assertWriteSize(content);
-        const resolved = await security().resolvePath(filePath);
-        if (await resolved.fs.fileExists(resolved.relativePath)) {
-          throw new BridgeError("FILE_ALREADY_EXISTS", "File already exists. Use write_file or edit_file to modify it.");
-        }
-        if (await directoryExists(resolved.fs, resolved.relativePath)) {
-          throw new BridgeError("FILE_IS_DIRECTORY", "Cannot create file because the target path is an existing directory.");
-        }
-        const decision = await ctx.permissions.requestCreatePermission(resolved.displayPath);
-        if (decision === "deny") {
-          throw new BridgeError("USER_PERMISSION_DENIED", "Create denied by policy.");
-        }
-        const parentDir = parentDirectoryOf(resolved.relativePath);
-        const parentDirsToCreate =
-          parentDir && parentDir !== "." ? await missingDirectoryChain(resolved.fs, parentDir) : [];
-        await resolved.fs.createFileWithParentsAtomic(resolved.relativePath, content, parentDirsToCreate);
-        editHistory.record({
-          path: resolved.displayPath,
-          previousContent: null,
-          existed: false,
-          tool: "create_file",
-          timestamp: Date.now(),
-        });
-        ctx.services.context.recordAutomaticFact(`${resolved.displayPath} created`);
-        return okText(`Successfully created ${resolved.displayPath}`);
-      });
-    }
-  );
+}
 
-  server.registerTool(
-    "move_path",
-    {
-      description: "Move or rename a file or folder.",
-      inputSchema: {
-        from: z.string(),
-        to: z.string(),
-      },
-    },
-    async ({ from, to }) => {
-      return runTool(ctx, "move_path", `${from} -> ${to}`, async () => {
-        security().assertNotProtected(from, "delete");
-        const src = await security().resolvePath(from);
-        const dst = ctx.workspace.pickRootForRelative(to);
-        if (src.rootName !== dst.rootName) {
-          throw new BridgeError("OPERATION_NOT_SUPPORTED", "Cross-root move is not supported.");
+async function applyPatchPayload(
+  ctx: ToolHandlersContext,
+  editHistory: ToolHandlersContext["services"]["editHistory"],
+  patch_text: string,
+  dry_run?: boolean
+) {
+  const security = () => ctx.services.security;
+  const ops = parseBeginPatch(patch_text);
+  if (ops.length === 0) {
+    return okText("Patch contained no operations.");
+  }
+
+  const virtualContent = new Map<string, string | null>();
+  const initialDisk = new Map<string, string | null>();
+
+  const readVirtual = async (
+    resolved: Awaited<ReturnType<ReturnType<typeof security>["resolvePath"]>>
+  ): Promise<string | undefined> => {
+    if (virtualContent.has(resolved.displayPath)) {
+      const v = virtualContent.get(resolved.displayPath);
+      return v === null ? undefined : v;
+    }
+    const disk = await resolved.fs.readFileIfExists(resolved.relativePath);
+    initialDisk.set(resolved.displayPath, disk ?? null);
+    virtualContent.set(resolved.displayPath, disk ?? null);
+    return disk;
+  };
+
+  const planned: Array<
+    | {
+        kind: "update";
+        displayPath: string;
+        resolved: Awaited<ReturnType<ReturnType<typeof security>["resolvePath"]>>;
+        snapshot: string;
+        newContent: string;
+        moveToResolved?: Awaited<ReturnType<ReturnType<typeof security>["resolvePath"]>>;
+      }
+    | {
+        kind: "add";
+        displayPath: string;
+        resolved: Awaited<ReturnType<ReturnType<typeof security>["resolvePath"]>>;
+        content: string;
+      }
+    | {
+        kind: "delete";
+        displayPath: string;
+        resolved: Awaited<ReturnType<ReturnType<typeof security>["resolvePath"]>>;
+        snapshot: string;
+      }
+  > = [];
+
+  for (const op of ops) {
+    if (op.type === "update") {
+      const resolved = await security().resolvePath(op.path);
+      const snapshot = await readVirtual(resolved);
+      if (snapshot === undefined) {
+        throw new BridgeError("FILE_NOT_FOUND", `Patch target not found: ${op.path}`);
+      }
+      const newContent = applyPatchHunks(snapshot, op.hunks);
+      security().assertWriteSize(newContent);
+
+      let moveToResolved: Awaited<ReturnType<ReturnType<typeof security>["resolvePath"]>> | undefined;
+      if (op.moveTo && op.moveTo !== op.path) {
+        security().assertNotProtected(op.path, "delete");
+        const dst = ctx.workspace.pickRootForRelative(op.moveTo);
+        if (dst.rootName !== resolved.rootName) {
+          throw new BridgeError("OPERATION_NOT_SUPPORTED", "Cross-root move in edit_file patch is not supported.");
         }
         await dst.fs.resolveRelativePath(dst.relativePath);
-        const decision = await ctx.permissions.requestMovePermission(src.displayPath, dst.displayPath);
-        if (decision === "deny") {
-          throw new BridgeError("USER_PERMISSION_DENIED", "Move denied by policy.");
+        if (dst.displayPath !== resolved.displayPath) {
+          const dstCurrent = await readVirtual(dst);
+          if (dstCurrent !== undefined || (await directoryExists(dst.fs, dst.relativePath))) {
+            throw new BridgeError("FILE_ALREADY_EXISTS", `Move destination already exists: ${op.moveTo}`);
+          }
+          moveToResolved = dst;
         }
-        await src.fs.movePath(src.relativePath, dst.relativePath);
-        editHistory.record({
-          path: src.displayPath,
-          movedTo: dst.displayPath,
-          previousContent: null,
-          existed: true,
-          tool: "move_path",
-          timestamp: Date.now(),
-        });
-        ctx.services.context.recordAutomaticFact(`Moved ${src.displayPath} -> ${dst.displayPath}`);
-        return okText(`Moved ${src.displayPath} -> ${dst.displayPath}`);
-      });
-    }
-  );
+      }
 
-  server.registerTool(
-    "delete_file",
-    {
-      description: "Delete a file.",
-      inputSchema: { path: z.string() },
-    },
-    async ({ path: filePath }) => {
-      return runTool(ctx, "delete_file", filePath, async () => {
-        security().assertNotProtected(filePath, "delete");
-        const resolved = await security().resolvePath(filePath);
-        const stat = await resolved.fs.statRelative(resolved.relativePath);
-        if (stat.isDirectory()) {
-          throw new BridgeError("FILE_IS_DIRECTORY", "delete_file cannot delete directories. Use delete_directory.");
+      if (!dry_run) {
+        const decision = await ctx.permissions.requestWritePermission(
+          resolved.displayPath,
+          snapshot,
+          newContent,
+          "edit_file"
+        );
+        if (decision === "deny") {
+          throw new BridgeError("USER_PERMISSION_DENIED", `Patch denied for ${resolved.displayPath}.`);
         }
-        const fingerprintBefore = fileStatFingerprint(stat);
+        if (moveToResolved) {
+          const moveDecision = await ctx.permissions.requestMovePermission(
+            resolved.displayPath,
+            moveToResolved.displayPath
+          );
+          if (moveDecision === "deny") {
+            throw new BridgeError("USER_PERMISSION_DENIED", `Patch move denied for ${resolved.displayPath}.`);
+          }
+        }
+      }
+
+      if (moveToResolved) {
+        virtualContent.set(resolved.displayPath, null);
+        virtualContent.set(moveToResolved.displayPath, newContent);
+      } else {
+        virtualContent.set(resolved.displayPath, newContent);
+      }
+      planned.push({
+        kind: "update",
+        displayPath: resolved.displayPath,
+        resolved,
+        snapshot,
+        newContent,
+        moveToResolved,
+      });
+    } else if (op.type === "add") {
+      security().assertWriteSize(op.content);
+      const resolved = await security().resolvePath(op.path);
+      const existing = await readVirtual(resolved);
+      if (existing !== undefined) {
+        throw new BridgeError("FILE_ALREADY_EXISTS", `File already exists: ${op.path}`);
+      }
+      if (!dry_run) {
+        const decision = await ctx.permissions.requestCreatePermission(resolved.displayPath);
+        if (decision === "deny") {
+          throw new BridgeError("USER_PERMISSION_DENIED", `Patch add denied for ${resolved.displayPath}.`);
+        }
+      }
+      virtualContent.set(resolved.displayPath, op.content);
+      planned.push({
+        kind: "add",
+        displayPath: resolved.displayPath,
+        resolved,
+        content: op.content,
+      });
+    } else if (op.type === "delete") {
+      security().assertNotProtected(op.path, "delete");
+      const resolved = await security().resolvePath(op.path);
+      const snapshot = await readVirtual(resolved);
+      if (snapshot === undefined) {
+        throw new BridgeError("FILE_NOT_FOUND", `Delete target not found: ${op.path}`);
+      }
+      if (!dry_run) {
         const decision = await ctx.permissions.requestDeletePermission(resolved.displayPath);
         if (decision === "deny") {
-          throw new BridgeError("USER_PERMISSION_DENIED", "File deletion denied by policy.");
+          throw new BridgeError("USER_PERMISSION_DENIED", `Patch delete denied for ${resolved.displayPath}.`);
         }
-        const statAfter = await resolved.fs.statRelative(resolved.relativePath).catch(() => undefined);
-        if (!statAfter) {
-          throw new BridgeError("FILE_NOT_FOUND", "File no longer exists.");
-        }
-        if (fileStatFingerprint(statAfter) !== fingerprintBefore) {
-          throw new BridgeError(
-            "FILE_CHANGED_DURING_APPROVAL",
-            "File changed while awaiting approval. Deletion was not applied."
-          );
-        }
-        // Keep text files (up to 2 MB) in the undo journal; binaries are not undoable.
-        let undoable: string | undefined;
-        if (statAfter.size <= 2 * 1024 * 1024) {
-          const raw = await fs.readFile(path.join(resolved.fs.root, resolved.relativePath)).catch(() => undefined);
-          if (raw && !isLikelyBinaryBuffer(raw)) undoable = raw.toString("utf8");
-        }
-        await resolved.fs.deleteFile(resolved.relativePath);
-        if (undoable !== undefined) {
-          editHistory.record({
-            path: resolved.displayPath,
-            previousContent: undoable,
-            existed: true,
-            tool: "delete_file",
-            timestamp: Date.now(),
-          });
-        }
-        ctx.services.context.recordAutomaticFact(`${resolved.displayPath} deleted`);
-        return okText(
-          `Successfully deleted ${resolved.displayPath}${undoable === undefined ? " (binary/large file: not undoable)" : " (undo_edit can restore it)"}`
-        );
+      }
+      virtualContent.set(resolved.displayPath, null);
+      planned.push({
+        kind: "delete",
+        displayPath: resolved.displayPath,
+        resolved,
+        snapshot,
       });
     }
-  );
+  }
 
-  server.registerTool(
-    "create_directory",
-    {
-      description: "Create a folder (parents included).",
-      inputSchema: { path: z.string() },
-    },
-    async ({ path: dirPath }) => {
-      return runTool(ctx, "create_directory", dirPath, async () => {
-        const resolved = await security().resolvePath(dirPath);
-        if (await pathIsExistingFile(resolved.fs, resolved.relativePath)) {
-          throw new BridgeError("PATH_IS_FILE", "Cannot create directory because the target path is an existing file.");
+  if (dry_run) {
+    const allDiags: FileDiagnostic[] = [];
+    const previews: Array<{ op: string; path: string; moveTo?: string; diff?: string }> = [];
+    for (const item of planned) {
+      if (item.kind === "update") {
+        const target = item.moveToResolved ?? item.resolved;
+        const sensitive = isSensitivePath(item.displayPath) || isSensitivePath(target.displayPath);
+        if (!sensitive) {
+          allDiags.push(...(await checkEditedDiagnostics(ctx, target, item.newContent, true)));
         }
-        if (await directoryExists(resolved.fs, resolved.relativePath)) {
-          return okText("Directory already exists.");
+        previews.push({
+          op: item.moveToResolved ? "R" : "M",
+          path: item.displayPath,
+          moveTo: item.moveToResolved?.displayPath,
+          diff: sensitive ? "[redacted]" : buildCompactDiff(item.snapshot, item.newContent, 40),
+        });
+      } else if (item.kind === "add") {
+        const sensitive = isSensitivePath(item.displayPath);
+        if (!sensitive) {
+          allDiags.push(...(await checkEditedDiagnostics(ctx, item.resolved, item.content, true)));
         }
-        const decision = await ctx.permissions.requestCreateDirectoryPermission(resolved.displayPath);
-        if (decision === "deny") {
-          throw new BridgeError("USER_PERMISSION_DENIED", "Directory creation denied by policy.");
-        }
-        const directoriesToCreate = await missingDirectoryChain(resolved.fs, resolved.relativePath);
-        if (directoriesToCreate.length === 0) {
-          return okText("Directory already exists.");
-        }
-        await resolved.fs.createDirectoriesAtomic(directoriesToCreate);
-        return okText(`Successfully created directory ${resolved.displayPath}`);
-      });
+        previews.push({
+          op: "A",
+          path: item.displayPath,
+          diff: sensitive ? "[redacted]" : buildCompactDiff("", item.content, 40),
+        });
+      } else {
+        previews.push({ op: "D", path: item.displayPath });
+      }
     }
-  );
+    return okCompactJson({
+      dryRun: true,
+      valid: allDiags.every((d) => d.severity !== "error"),
+      operations: previews,
+      diagnostics: allDiags,
+    });
+  }
 
-  server.registerTool(
-    "delete_directory",
-    {
-      description: "Delete a folder and its contents.",
-      inputSchema: { path: z.string() },
-    },
-    async ({ path: dirPath }) => {
-      return runTool(ctx, "delete_directory", dirPath, async () => {
-        security().assertNotProtected(dirPath, "delete_directory");
-        const resolved = await security().resolvePath(dirPath);
-        const preview = await buildDirectoryDeletePreview(resolved.fs, resolved.relativePath);
-        preview.relativePath = resolved.displayPath;
-        const decision = await ctx.permissions.requestDeleteDirectoryPermission(preview);
-        if (decision === "deny") {
-          throw new BridgeError("USER_PERMISSION_DENIED", "Directory deletion denied by policy.");
-        }
-        await resolved.fs.deleteDirectoryRecursive(resolved.relativePath);
-        return okText(`Successfully deleted directory ${resolved.displayPath}`);
+  const summary: string[] = [];
+  const allDiags: FileDiagnostic[] = [];
+  let tsStructureChanged = false;
+  const tsRoots = new Set<string>();
+
+  for (const item of planned) {
+    if (item.kind === "update") {
+      const diskBefore = await item.resolved.fs.readFileIfExists(item.resolved.relativePath);
+      if (diskBefore === undefined) {
+        throw new BridgeError("FILE_NOT_FOUND", `Patch target disappeared: ${item.displayPath}`);
+      }
+      await item.resolved.fs.writeFileAtomic(item.resolved.relativePath, item.newContent, {
+        expectedContentHash: contentSha256(diskBefore),
       });
+      editHistory.record({
+        path: item.displayPath,
+        previousContent: diskBefore,
+        existed: true,
+        tool: "edit_file",
+        timestamp: Date.now(),
+      });
+      if (item.moveToResolved) {
+        await item.resolved.fs.movePath(item.resolved.relativePath, item.moveToResolved.relativePath);
+        editHistory.record({
+          path: item.displayPath,
+          movedTo: item.moveToResolved.displayPath,
+          previousContent: null,
+          existed: true,
+          tool: "edit_file",
+          timestamp: Date.now(),
+        });
+        if (isSupportedTsFile(item.displayPath) || isSupportedTsFile(item.moveToResolved.displayPath)) {
+          tsStructureChanged = true;
+          tsRoots.add(item.resolved.fs.root);
+        }
+        summary.push(`R ${item.displayPath} -> ${item.moveToResolved.displayPath}`);
+        allDiags.push(...(await checkEditedDiagnostics(ctx, item.moveToResolved, item.newContent, false)));
+      } else {
+        summary.push(`M ${item.displayPath}`);
+        allDiags.push(...(await checkEditedDiagnostics(ctx, item.resolved, item.newContent, false)));
+      }
+    } else if (item.kind === "add") {
+      const parentDir = parentDirectoryOf(item.resolved.relativePath);
+      const parents =
+        parentDir && parentDir !== "." ? await missingDirectoryChain(item.resolved.fs, parentDir) : [];
+      await item.resolved.fs.createFileWithParentsAtomic(
+        item.resolved.relativePath,
+        item.content,
+        parents
+      );
+      editHistory.record({
+        path: item.displayPath,
+        previousContent: null,
+        existed: false,
+        tool: "edit_file",
+        timestamp: Date.now(),
+      });
+      if (isSupportedTsFile(item.displayPath)) {
+        tsStructureChanged = true;
+        tsRoots.add(item.resolved.fs.root);
+      }
+      summary.push(`A ${item.displayPath}`);
+      allDiags.push(...(await checkEditedDiagnostics(ctx, item.resolved, item.content, false)));
+    } else if (item.kind === "delete") {
+      await item.resolved.fs.deleteFile(item.resolved.relativePath);
+      editHistory.record({
+        path: item.displayPath,
+        previousContent: item.snapshot,
+        existed: true,
+        tool: "edit_file",
+        timestamp: Date.now(),
+      });
+      if (isSupportedTsFile(item.displayPath)) {
+        tsStructureChanged = true;
+        tsRoots.add(item.resolved.fs.root);
+      }
+      summary.push(`D ${item.displayPath}`);
     }
-  );
+  }
+
+  if (tsStructureChanged) {
+    for (const root of tsRoots) ctx.services.lsp.invalidateRoot(root);
+  }
+
+  ctx.services.context.recordAutomaticFact(`Patch applied (${summary.length} file(s))`);
+  return okText(`Patch applied:\n${summary.join("\n")}${formatDiagnosticsSummary(allDiags)}`);
 }
 
 function parentDirectoryOf(relativeFilePath: string): string {

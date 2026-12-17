@@ -1,12 +1,11 @@
+/** Helpers for TypeScript/JavaScript language-service lookups consumed by the unified `symbols` tool. */
 import * as path from "node:path";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { z } from "zod";
 import { BridgeError } from "../core/errors.js";
 import { isSensitivePath } from "../security/sensitivePathDetector.js";
 import type { LspLocationItem } from "../lsp/tsLanguageService.js";
-import { runTool, okJson, type ToolHandlersContext } from "./toolRuntime.js";
+import type { ToolHandlersContext } from "./toolRuntime.js";
 
-function toWorkspaceRelative(ctx: ToolHandlersContext, fsPath: string): string | undefined {
+export function toWorkspaceRelative(ctx: ToolHandlersContext, fsPath: string): string | undefined {
   for (const root of ctx.workspace.roots) {
     const rel = path.relative(root.path, fsPath);
     if (!rel.startsWith("..") && !path.isAbsolute(rel)) {
@@ -17,7 +16,7 @@ function toWorkspaceRelative(ctx: ToolHandlersContext, fsPath: string): string |
   return undefined;
 }
 
-function formatLocationList(
+export function formatLocationList(
   ctx: ToolHandlersContext,
   locations: LspLocationItem[]
 ): Array<{ path: string; line: number; character: number }> {
@@ -39,7 +38,7 @@ function formatLocationList(
   return results;
 }
 
-async function resolveLspTarget(
+export async function resolveLspTarget(
   ctx: ToolHandlersContext,
   filePath: string
 ): Promise<{ absPath: string; rootPath: string; displayPath: string }> {
@@ -56,64 +55,4 @@ async function resolveLspTarget(
     rootPath: resolved.fs.root,
     displayPath: resolved.displayPath,
   };
-}
-
-export function registerLspTools(server: McpServer, ctx: ToolHandlersContext): void {
-  server.registerTool(
-    "lsp_go_to_definition",
-    {
-      description: "Definition of the TS/JS symbol at line/character.",
-      inputSchema: {
-        path: z.string(),
-        line: z.number().int().positive().describe("1-based"),
-        character: z.number().int().positive().describe("1-based"),
-      },
-    },
-    async ({ path: filePath, line, character }) => {
-      return runTool(ctx, "lsp_go_to_definition", `${filePath}:${line}:${character}`, async () => {
-        const { absPath, rootPath } = await resolveLspTarget(ctx, filePath);
-        const raw = ctx.services.lsp.getDefinition(absPath, rootPath, line, character);
-        return okJson({ definitions: formatLocationList(ctx, raw) });
-      });
-    }
-  );
-
-  server.registerTool(
-    "lsp_find_references",
-    {
-      description: "All references to the TS/JS symbol at line/character.",
-      inputSchema: {
-        path: z.string(),
-        line: z.number().int().positive().describe("1-based"),
-        character: z.number().int().positive().describe("1-based"),
-      },
-    },
-    async ({ path: filePath, line, character }) => {
-      return runTool(ctx, "lsp_find_references", `${filePath}:${line}:${character}`, async () => {
-        const { absPath, rootPath } = await resolveLspTarget(ctx, filePath);
-        const raw = ctx.services.lsp.getReferences(absPath, rootPath, line, character);
-        const references = formatLocationList(ctx, raw);
-        return okJson({ count: references.length, references });
-      });
-    }
-  );
-
-  server.registerTool(
-    "lsp_hover",
-    {
-      description: "Type signature and docs of the TS/JS symbol at line/character.",
-      inputSchema: {
-        path: z.string(),
-        line: z.number().int().positive().describe("1-based"),
-        character: z.number().int().positive().describe("1-based"),
-      },
-    },
-    async ({ path: filePath, line, character }) => {
-      return runTool(ctx, "lsp_hover", `${filePath}:${line}:${character}`, async () => {
-        const { absPath, rootPath } = await resolveLspTarget(ctx, filePath);
-        const contents = ctx.services.lsp.getHover(absPath, rootPath, line, character);
-        return okJson({ contents });
-      });
-    }
-  );
 }

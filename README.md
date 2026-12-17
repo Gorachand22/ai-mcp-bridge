@@ -42,10 +42,10 @@ The server only ever listens on `127.0.0.1`. Remote access goes through a tunnel
 
 ## Features
 
-- **61 built-in tools** for a full coding loop: explore, read narrowly, edit atomically, run and wait for processes, test, diagnose, review the diff, commit.
-- **Works with web chats that never wake up on their own.** `wait_for` blocks on the server (no tokens spent) until a build finishes, a server opens a port or a log line appears, and the built-in agent playbook tells the model to keep working in the same turn.
+- **23 consolidated built-in tools (20 core + 3 Hub discovery)** for a full coding loop: explore, read exact line slices (`start_line`/`end_line`), edit atomically (`old_string`, `start_line`, `patch_text`, `symbol_action`), preview with `dry_run`, run safely in an isolated `sandbox`, manage processes, test, diagnose (TS/JS + Python AST/Ruff + JSON), review diffs, commit.
+- **Works with web chats that never wake up on their own.** `wait_for` blocks on the server (default 15 s for remote proxies, tunable 0–120 s with progress heartbeats, no tokens spent) until a build finishes, a server opens a port or a log line appears, and the built-in agent playbook tells the model to keep working in the same turn.
 - **Undo that covers whole operations.** `undo_edit` reverts multi-file patches, deletes and moves in one call.
-- **Media of any size.** `read_image` takes up to 8 images per call. `read_video` turns a 1 GB recording into a contact-sheet overview, keyframes or a clip sized to what the model can accept. `read_audio` streams long recordings as compact speech windows. (Needs [ffmpeg](https://ffmpeg.org) for anything beyond small files.)
+- **Media of any size.** `media` auto-detects image (up to 8 per call), video (contact-sheet overview, keyframes, or fitted clip), and audio (compact speech windows + waveform). (Needs [ffmpeg](https://ffmpeg.org) for anything beyond small files.)
 - **Local MCP Hub.** Add any other MCP server (browser automation, language servers, databases) once. The AI discovers its tools on demand, so your tool list stays small.
 - **Safe by default.** OAuth 2.1 for remote clients, an **Ask** mode with VS Code approval prompts, workspace confinement, secret scrubbing, MCP tool annotations and an audit log.
 - **Project memory.** Context, decisions and task checklists persist across chats.
@@ -110,16 +110,12 @@ Click **Copy Client JSON** in the Control Center, or point the client at `http:/
 
 | Group | Tools |
 | --- | --- |
-| Explore & read | `list_dir`, `read_file`, `read_files`, `glob_files`, `search_file`, `file_outline`, `read_symbol` |
-| Edit & filesystem | `edit_file`, `edit_lines`, `write_file`, `apply_patch`, `undo_edit`, `create_file`, `move_path`, `delete_file`, `create_directory`, `delete_directory` |
-| Semantic code (TS/JS) | `find_symbol`, `find_referencing_symbols`, `replace_symbol_body`, `insert_after_symbol`, `insert_before_symbol`, `rename_symbol` |
-| Execution | `run_command`, `start_process`, `wait_for`, `read_process_output`, `send_process_input`, `stop_process`, `list_processes`, `run_tests` |
-| Diagnostics & LSP | `get_diagnostics`, `lsp_go_to_definition`, `lsp_find_references`, `lsp_hover` |
-| Git | `git_status`, `git_branch`, `git_diff`, `git_log`, `git_show`, `git_staged_diff`, `git_stage`, `git_commit` |
-| Media | `read_image`, `read_audio`, `read_video` |
-| Memory & context | `get_project_context`, `update_project_context`, `add_project_decision`, `manage_tasks`, `get_workspace_info`, `get_active_editor` |
-| Environment | `bridge_health`, `list_local_servers`, `http_request` (localhost only), `get_environment` |
-| Skills | `load_skill`, `get_skill` |
+| Explore & read | `list_dir`, `read_file` (single/batch + `start_line`/`end_line`), `search` (`query` or `pattern`) |
+| Code intelligence & LSP | `symbols` (`outline`, `read`, `find`, `refs`, `definition`, `hover`), `get_diagnostics` (TS/JS, Python AST/Ruff, JSON, IDE) |
+| Edit & filesystem | `edit_file` (`old_string`, `edits[]`, `start_line`, `patch_text`, `symbol_action`, `dry_run`), `write_file`, `manage_fs` (`mkdir`, `move`, `delete_file`, `delete_dir`), `undo_edit` |
+| Execution & network | `run_command` (shell or `test: true`, `sandbox: true`, `dry_run`), `process` (`start`, `read`, `input`, `stop`, `list`, `servers`), `wait_for`, `http_request` (localhost only) |
+| Git | `git_read` (`status`, `branch`, `diff`, `staged_diff`, `log`, `show`), `git_write` (`stage`, `commit`, `dry_run`) |
+| Workspace, memory & media | `workspace` (`info`, `editor`, `env`, `servers`, `processes`, `context`, `all`), `memory` (`get`, `update_context`, `add_decision`, `tasks`), `media` (image/audio/video), `skills`, `bridge_health` |
 | Local MCP Hub | `discover_local_mcps`, `list_local_mcp_tools`, `call_local_mcp_tool` (only shown when the Hub has servers) |
 
 Resources: `bridge://workspace/overview`, `bridge://workspace/context`.
@@ -130,8 +126,12 @@ Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`, `openWorl
 
 Web chat apps don't resume after their reply ends, so "start the build and check back later" silently stops. The bridge handles this from both sides:
 
-- **Server side:** `wait_for` waits up to 120 s per call for a process to exit or print a pattern, a port to open, a localhost URL to answer or a file to appear. If the job isn't done, the result tells the model to call it again.
+- **Server side:** `wait_for` waits up to 120 s (default 15 s) per call for a process to exit or print a pattern, a port to open, a localhost URL to answer or a file to appear. If the job isn't done, the result tells the model to call it again.
 - **Model side:** the server instructions (sent on connect) tell the model to stay in its turn and loop `wait_for` until the work is finished.
+
+### Skills & Persistent `MEMORY.md`
+
+A built-in starter skill is included at [`.agents/skills/ai-mcp-bridge-agent/SKILL.md`](.agents/skills/ai-mcp-bridge-agent/SKILL.md) with a [`MEMORY.template.md`](.agents/skills/ai-mcp-bridge-agent/references/MEMORY.template.md) template teaching remote AIs targeted line reads, sandbox-first shell checks, `dry_run` previews, local MCP Hub routing, and end-of-round `MEMORY.md` updates. Any project containing `.agents/skills/` is auto-discovered, or you can add global skill folders (such as this repo's `.agents/skills` or `human-touch`'s `skills/` directory) once in Control Center → **Skills**.
 
 ## Recommended add-ons (Local MCP Hub)
 

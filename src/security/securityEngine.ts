@@ -96,9 +96,9 @@ export class SecurityEngine {
           `Path: ${validated.displayPath}`,
           `Size: ${validated.size} bytes`,
           mime ? `Type hint: ${mime}` : "",
-          mime?.startsWith("image/") ? `Tip: Call read_image('${validated.displayPath}') to inspect this image visually.` : "",
-          mime?.startsWith("audio/") ? `Tip: Call read_audio('${validated.displayPath}') to load/inspect this audio file.` : "",
-          mime?.startsWith("video/") ? `Tip: Call read_video('${validated.displayPath}') to extract keyframes, audio, or metadata from this video.` : "",
+          mime?.startsWith("image/") ? `Tip: Call media('${validated.displayPath}') to inspect this image visually.` : "",
+          mime?.startsWith("audio/") ? `Tip: Call media('${validated.displayPath}') to load/inspect this audio file.` : "",
+          mime?.startsWith("video/") ? `Tip: Call media('${validated.displayPath}') to extract keyframes, audio, or metadata from this video.` : "",
         ]
           .filter(Boolean)
           .join("\n"),

@@ -7,6 +7,7 @@ import type { RequestHandlerExtra } from "@modelcontextprotocol/sdk/shared/proto
 import type { ServerNotification, ServerRequest } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { BridgeError } from "../core/errors.js";
+import { hasRuffTool } from "../diagnostics/syntaxChecker.js";
 import { detectPython } from "../execution/environmentInfo.js";
 import { hasFfmpeg } from "../media/ffmpeg.js";
 import { MCP_TOOL_DEFINITIONS } from "../security/toolPermissions.js";
@@ -24,7 +25,9 @@ import { runTool, type ToolHandlersContext } from "./toolRuntime.js";
  * passes, then returns what changed, so the model can loop: wait_for → inspect → wait_for.
  */
 
+const DEFAULT_WAIT_SECONDS = 15;
 const MAX_WAIT_SECONDS = 120;
+const PROGRESS_INTERVAL_MS = 4000;
 const POLL_MS = 500;
 
 type ProgressExtra = RequestHandlerExtra<ServerRequest, ServerNotification>;
@@ -85,10 +88,16 @@ export function registerAgentTools(server: McpServer, ctx: ToolHandlersContext):
   server.registerTool(
     "wait_for",
     {
-      description: "Wait server-side (no tokens) up to `seconds` until processId exits or prints `pattern`, a port opens, a localhost url answers, or path exists; no condition = sleep. You are never woken up later, so loop wait_for until the job is done instead of ending your turn.",
+      description:
+        "Wait server-side (no tokens) up to `seconds` until processId exits or prints `pattern`, a port opens, a localhost url answers, or path exists; pass seconds=0 to poll immediately without sleeping. You are never woken up later, so loop wait_for cleanly until done.",
       inputSchema: {
-        seconds: z.number().min(1).max(MAX_WAIT_SECONDS).optional().describe(`Default 30, max ${MAX_WAIT_SECONDS}`),
-        processId: z.string().optional().describe("From start_process"),
+        seconds: z
+          .number()
+          .min(0)
+          .max(MAX_WAIT_SECONDS)
+          .optional()
+          .describe(`Wait duration in seconds (default ${DEFAULT_WAIT_SECONDS}, max ${MAX_WAIT_SECONDS}; use shorter 10-25s slices over remote tunnels)`),
+        processId: z.string().optional().describe("From process({action:'start'}) or run_command"),
         pattern: z.string().max(500).optional().describe("Regex to find in the output"),
         sinceStdout: z.number().int().nonnegative().optional().describe("stdoutCursor from the last result: only newer output"),
         sinceStderr: z.number().int().nonnegative().optional().describe("stderrCursor from the last result"),
@@ -99,7 +108,7 @@ export function registerAgentTools(server: McpServer, ctx: ToolHandlersContext):
     },
     async (args, extra: ProgressExtra) =>
       runTool(ctx, "wait_for", args.processId ?? args.url ?? args.path ?? (args.port ? `port ${args.port}` : "sleep"), async () => {
-        const limit = (args.seconds ?? 30) * 1000;
+        const limit = (args.seconds ?? DEFAULT_WAIT_SECONDS) * 1000;
         const started = Date.now();
         let regex: RegExp | undefined;
         if (args.pattern) {
@@ -120,7 +129,7 @@ export function registerAgentTools(server: McpServer, ctx: ToolHandlersContext):
             // before this call still matches. Loops pass back the cursors to see only new output.
             cursors = { out: args.sinceStdout ?? 0, err: args.sinceStderr ?? 0 };
           } catch {
-            throw new BridgeError("PROCESS_NOT_FOUND", `No managed process ${args.processId}. Use list_processes.`);
+            throw new BridgeError("PROCESS_NOT_FOUND", `No managed process ${args.processId}. Use process({action:'list'}) or workspace({view:'processes'}).`);
           }
         }
         const conditions = [args.processId, args.port, url, filePath].filter((c) => c !== undefined).length;
@@ -128,46 +137,59 @@ export function registerAgentTools(server: McpServer, ctx: ToolHandlersContext):
         let lastProgress = started;
 
         const check = async (): Promise<{ met: boolean; detail: Record<string, unknown> }> => {
+          const detail: Record<string, unknown> = {};
+          const checks: boolean[] = [];
+
           if (args.processId && cursors) {
             const slice = procs.readOutput(args.processId, undefined, 64 * 1024, cursors.out, cursors.err);
             const fresh = `${slice.stdout}${slice.stderr ? `\n${slice.stderr}` : ""}`;
             const matched = regex ? regex.test(fresh) : false;
             const exited = slice.status !== "running";
-            return {
-              met: regex ? matched || exited : exited,
-              detail: {
-                process: {
-                  status: slice.status,
-                  exitCode: slice.exitCode,
-                  patternMatched: regex ? matched : undefined,
-                  outputTail: tailLines(fresh, 40),
-                  stdoutCursor: slice.stdoutCursor,
-                  stderrCursor: slice.stderrCursor,
-                },
-              },
+            detail.process = {
+              status: slice.status,
+              exitCode: slice.exitCode,
+              patternMatched: regex ? matched : undefined,
+              outputTail: tailLines(fresh, 40),
+              stdoutCursor: slice.stdoutCursor,
+              stderrCursor: slice.stderrCursor,
             };
+            // Always wake immediately if the watched process exits (success or crash).
+            if (exited) {
+              return { met: true, detail };
+            }
+            if (regex) {
+              checks.push(matched);
+            } else if (!args.port && !url && !filePath) {
+              checks.push(false);
+            }
           }
           if (args.port) {
             const open = await portOpen(args.port);
-            return { met: open, detail: { port: args.port, open } };
+            detail.port = args.port;
+            detail.open = open;
+            checks.push(open);
           }
           if (url) {
             const status = await urlStatus(url);
-            return { met: status !== null && status < 500, detail: { url: url.toString(), status } };
+            detail.url = url.toString();
+            detail.status = status;
+            checks.push(status !== null && status < 500);
           }
           if (filePath) {
             const exists = await filePath.fs.fileExists(filePath.relativePath);
-            return { met: exists, detail: { path: filePath.displayPath, exists } };
+            detail.path = filePath.displayPath;
+            detail.exists = exists;
+            checks.push(exists);
           }
-          return { met: false, detail: {} };
+          return { met: checks.length > 0 && checks.every(Boolean), detail };
         };
 
         let state = await check();
         while (!state.met && Date.now() - started < limit && !extra?.signal?.aborted) {
           await sleep(Math.min(POLL_MS, limit - (Date.now() - started)), extra?.signal);
           if (conditions > 0) state = await check();
-          // Progress notifications keep long waits alive for clients that reset timeouts on progress.
-          if (progressToken !== undefined && Date.now() - lastProgress > 5000) {
+          // Progress notifications keep long waits alive for clients/proxies that reset timeouts on progress.
+          if (progressToken !== undefined && Date.now() - lastProgress >= PROGRESS_INTERVAL_MS) {
             lastProgress = Date.now();
             await extra
               .sendNotification({
@@ -212,9 +234,10 @@ export function registerAgentTools(server: McpServer, ctx: ToolHandlersContext):
           await fs.rm(tmp, { force: true }).catch(() => undefined);
         }
 
-        const [ffmpeg, python, gitBranch] = await Promise.all([
+        const [ffmpeg, python, ruff, gitBranch] = await Promise.all([
           hasFfmpeg(),
           detectPython(),
+          hasRuffTool(),
           s.git.branch().then((b) => b.split("\n")[0] ?? "").catch(() => null),
         ]);
         const hub = s.hub.getSnapshot();
@@ -242,6 +265,7 @@ export function registerAgentTools(server: McpServer, ctx: ToolHandlersContext):
             platform: `${process.platform}-${process.arch}`,
             ffmpeg,
             python: python ? `${python.version} (${python.path})` : null,
+            ruff,
           },
           media: {
             images: ffmpeg ? "any size/format, auto-downscaled" : "png/jpg/webp/gif up to 5 MB (install ffmpeg for more)",
@@ -265,7 +289,8 @@ export function registerAgentTools(server: McpServer, ctx: ToolHandlersContext):
           processes: s.processes.list().map((p) => ({ id: p.processId, status: p.status, command: p.command.slice(0, 80) })),
           checks,
           tips: [
-            "Long jobs: start_process, then loop wait_for(processId) in this same turn.",
+            "Preview risky edits/commands first with dry_run: true, or run commands safely with sandbox: true.",
+            `Long jobs: process({action:'start', command}), then loop wait_for({processId, seconds: ${DEFAULT_WAIT_SECONDS}}) in this same turn.`,
             "Mistake? undo_edit({}) reverts the whole last operation; undo_edit({list:true}) shows history.",
             hub.servers.length ? "More tools: discover_local_mcps -> list_local_mcp_tools(namesOnly) -> call_local_mcp_tool." : undefined,
           ].filter(Boolean),

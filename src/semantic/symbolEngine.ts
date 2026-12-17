@@ -5,7 +5,12 @@ import { BridgeError } from "../core/errors.js";
 import { contentSha256 } from "../filesystem/contentHash.js";
 import { isSupportedTsFile, type LspSymbolItem } from "../lsp/tsLanguageService.js";
 import { isSensitivePath } from "../security/sensitivePathDetector.js";
-import { editFileLines, type EditHistoryStore } from "../workspace/editing.js";
+import {
+  buildCompactDiff,
+  editFileLines,
+  type EditHistoryStore,
+} from "../workspace/editing.js";
+import { checkContentDiagnostics, type FileDiagnostic } from "../diagnostics/syntaxChecker.js";
 import { globWorkspaceFiles } from "../workspace/glob.js";
 import { getFileOutline } from "../workspace/outline.js";
 import { searchInWorkspace } from "../workspace/search.js";
@@ -292,11 +297,38 @@ export async function findSymbolReferences(
   };
 }
 
+function indentBodyToSymbolIfUnindented(
+  snapshot: string,
+  symbolLine1Based: number,
+  body: string
+): string {
+  const lines = snapshot.replace(/\r\n/g, "\n").split("\n");
+  const anchor = lines[symbolLine1Based - 1] ?? "";
+  const anchorIndent = anchor.match(/^[ \t]*/)?.[0] ?? "";
+  if (!anchorIndent) return body;
+  const bodyLines = body.replace(/\r\n/g, "\n").split("\n");
+  const firstNonEmpty = bodyLines.find((l) => l.trim() !== "");
+  if (!firstNonEmpty || /^[ \t]/.test(firstNonEmpty)) {
+    return body;
+  }
+  return bodyLines.map((l) => (l.trim() === "" ? "" : anchorIndent + l)).join("\n");
+}
+
 export async function replaceSymbolBody(
   ctx: ToolHandlersContext,
   editHistory: EditHistoryStore,
-  options: { name_path: string; relative_path: string; body: string }
-): Promise<{ file: string; symbol: string; startLine: number; endLine: number; hash: string }> {
+  options: { name_path: string; relative_path: string; body: string; dry_run?: boolean }
+): Promise<{
+  file: string;
+  symbol: string;
+  startLine: number;
+  endLine: number;
+  hash?: string;
+  dryRun?: boolean;
+  valid?: boolean;
+  diff?: string;
+  diagnostics?: FileDiagnostic[];
+}> {
   const fileSyms = await collectSymbolsForFile(ctx, options.relative_path);
   const sym = fileSyms.symbols.find((s) => matchNamePath(s.namePath, options.name_path, false));
   if (!sym) {
@@ -320,15 +352,41 @@ export async function replaceSymbolBody(
     newContent =
       snapshot.slice(0, sym.startOffset) + cleanBody + snapshot.slice(sym.endOffset);
   } else {
-    newContent = editFileLines(snapshot, sym.line, sym.endLine, options.body).newContent;
+    const adjustedBody = indentBodyToSymbolIfUnindented(snapshot, sym.line, options.body);
+    newContent = editFileLines(snapshot, sym.line, sym.endLine, adjustedBody).newContent;
   }
 
   ctx.services.security.assertWriteSize(newContent);
+
+  if (options.dry_run) {
+    const sensitive = isSensitivePath(resolved.displayPath);
+    const diags = sensitive
+      ? []
+      : await checkContentDiagnostics(
+          ctx,
+          resolved.displayPath,
+          resolved.fs.root,
+          fileSyms.absPath,
+          newContent,
+          { virtual: true }
+        );
+    return {
+      file: resolved.displayPath,
+      symbol: sym.namePath,
+      startLine: sym.line,
+      endLine: sym.endLine,
+      dryRun: true,
+      valid: diags.every((d) => d.severity !== "error"),
+      diagnostics: diags,
+      diff: sensitive ? "[redacted: sensitive path]" : buildCompactDiff(snapshot, newContent),
+    };
+  }
+
   const decision = await ctx.permissions.requestWritePermission(
     resolved.displayPath,
     snapshot,
     newContent,
-    "replace_symbol_body"
+    "edit_file"
   );
   if (decision === "deny") {
     throw new BridgeError("USER_PERMISSION_DENIED", "Symbol edit denied by policy.");
@@ -349,20 +407,46 @@ export async function replaceSymbolBody(
     `Replaced symbol ${sym.namePath} in ${resolved.displayPath}`
   );
 
+  const diags = await checkContentDiagnostics(
+    ctx,
+    resolved.displayPath,
+    resolved.fs.root,
+    fileSyms.absPath,
+    newContent,
+    { virtual: false }
+  );
+  const errors = diags.filter((d) => d.severity === "error");
+
   return {
     file: resolved.displayPath,
     symbol: sym.namePath,
     startLine: sym.line,
     endLine: sym.endLine,
     hash: contentSha256(newContent).slice(0, 12),
+    ...(errors.length > 0 ? { diagnostics: errors } : {}),
   };
 }
 
 export async function insertAroundSymbol(
   ctx: ToolHandlersContext,
   editHistory: EditHistoryStore,
-  options: { name_path: string; relative_path: string; body: string; position: "before" | "after" }
-): Promise<{ file: string; symbol: string; insertedAtLine: number; hash: string }> {
+  options: {
+    name_path: string;
+    relative_path: string;
+    body: string;
+    position: "before" | "after";
+    dry_run?: boolean;
+  }
+): Promise<{
+  file: string;
+  symbol: string;
+  insertedAtLine: number;
+  hash?: string;
+  dryRun?: boolean;
+  valid?: boolean;
+  diff?: string;
+  diagnostics?: FileDiagnostic[];
+}> {
   const fileSyms = await collectSymbolsForFile(ctx, options.relative_path);
   const sym = fileSyms.symbols.find((s) => matchNamePath(s.namePath, options.name_path, false));
   if (!sym) {
@@ -379,14 +463,39 @@ export async function insertAroundSymbol(
   }
 
   const insertStart = options.position === "before" ? sym.line : sym.endLine + 1;
-  const newContent = editFileLines(snapshot, insertStart, insertStart - 1, options.body).newContent;
+  const adjustedBody = indentBodyToSymbolIfUnindented(snapshot, sym.line, options.body);
+  const newContent = editFileLines(snapshot, insertStart, insertStart - 1, adjustedBody).newContent;
 
   ctx.services.security.assertWriteSize(newContent);
+
+  if (options.dry_run) {
+    const sensitive = isSensitivePath(resolved.displayPath);
+    const diags = sensitive
+      ? []
+      : await checkContentDiagnostics(
+          ctx,
+          resolved.displayPath,
+          resolved.fs.root,
+          fileSyms.absPath,
+          newContent,
+          { virtual: true }
+        );
+    return {
+      file: resolved.displayPath,
+      symbol: sym.namePath,
+      insertedAtLine: insertStart,
+      dryRun: true,
+      valid: diags.every((d) => d.severity !== "error"),
+      diagnostics: diags,
+      diff: sensitive ? "[redacted: sensitive path]" : buildCompactDiff(snapshot, newContent),
+    };
+  }
+
   const decision = await ctx.permissions.requestWritePermission(
     resolved.displayPath,
     snapshot,
     newContent,
-    options.position === "before" ? "insert_before_symbol" : "insert_after_symbol"
+    "edit_file"
   );
   if (decision === "deny") {
     throw new BridgeError("USER_PERMISSION_DENIED", "Symbol insert denied by policy.");
@@ -406,19 +515,35 @@ export async function insertAroundSymbol(
     `Inserted ${options.position} ${sym.namePath} in ${resolved.displayPath}`
   );
 
+  const diags = await checkContentDiagnostics(
+    ctx,
+    resolved.displayPath,
+    resolved.fs.root,
+    fileSyms.absPath,
+    newContent,
+    { virtual: false }
+  );
+  const errors = diags.filter((d) => d.severity === "error");
+
   return {
     file: resolved.displayPath,
     symbol: sym.namePath,
     insertedAtLine: insertStart,
     hash: contentSha256(newContent).slice(0, 12),
+    ...(errors.length > 0 ? { diagnostics: errors } : {}),
   };
 }
 
 export async function renameWorkspaceSymbol(
   ctx: ToolHandlersContext,
   editHistory: EditHistoryStore,
-  options: { name_path: string; relative_path: string; new_name: string }
-): Promise<{ symbol: string; newName: string; filesModified: Array<{ file: string; occurrences: number }> }> {
+  options: { name_path: string; relative_path: string; new_name: string; dry_run?: boolean }
+): Promise<{
+  symbol: string;
+  newName: string;
+  dryRun?: boolean;
+  filesModified: Array<{ file: string; occurrences: number }>;
+}> {
   const newName = options.new_name.trim();
   if (!newName || !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(newName)) {
     throw new BridgeError("INVALID_ARGUMENT", `Invalid identifier name: '${options.new_name}'.`);
@@ -436,7 +561,7 @@ export async function renameWorkspaceSymbol(
   if (!isSupportedTsFile(fileSyms.absPath)) {
     throw new BridgeError(
       "OPERATION_NOT_SUPPORTED",
-      "Cross-file semantic rename_symbol is built-in for TS/JS files; for other languages connect Serena in MCP Hub or use edit_file."
+      "Cross-file semantic rename is built-in for TS/JS files via edit_file({symbol_action:'rename'}); for other languages connect Serena in MCP Hub or use edit_file."
     );
   }
 
@@ -483,14 +608,16 @@ export async function renameWorkspaceSymbol(
     }
 
     ctx.services.security.assertWriteSize(updated);
-    const decision = await ctx.permissions.requestWritePermission(
-      resolved.displayPath,
-      snapshot,
-      updated,
-      "rename_symbol"
-    );
-    if (decision === "deny") {
-      throw new BridgeError("USER_PERMISSION_DENIED", `Rename denied for ${resolved.displayPath}.`);
+    if (!options.dry_run) {
+      const decision = await ctx.permissions.requestWritePermission(
+        resolved.displayPath,
+        snapshot,
+        updated,
+        "edit_file"
+      );
+      if (decision === "deny") {
+        throw new BridgeError("USER_PERMISSION_DENIED", `Rename denied for ${resolved.displayPath}.`);
+      }
     }
 
     planned.push({
@@ -501,6 +628,15 @@ export async function renameWorkspaceSymbol(
       hashBefore: contentSha256(snapshot),
       occurrences: sorted.length,
     });
+  }
+
+  if (options.dry_run) {
+    return {
+      symbol: sym.namePath,
+      newName,
+      dryRun: true,
+      filesModified: planned.map((p) => ({ file: p.displayPath, occurrences: p.occurrences })),
+    };
   }
 
   // Phase 2: Commit atomically

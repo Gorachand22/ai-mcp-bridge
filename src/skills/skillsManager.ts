@@ -455,7 +455,7 @@ export class SkillsManager extends EventEmitter {
     const key = name.trim().toLowerCase();
     const entry = this.entries.find((e) => e.name.toLowerCase() === key);
     if (!entry) {
-      throw new Error(`Skill "${name}" not found. Call load_skill to list available skills.`);
+      throw new Error(`Skill "${name}" not found. Call skills() to list available skills.`);
     }
     if (!entry.enabled) {
       throw new Error(`Skill "${entry.name}" is currently disabled in the Skills tab.`);

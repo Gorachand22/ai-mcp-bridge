@@ -6,6 +6,7 @@ import { Logger } from "../src/logger.js";
 import { PermissionManager, type ApprovalRequest, type PermissionMode } from "../src/security/permissionManager.js";
 import { ToolPermissionStore } from "../src/security/toolPermissions.js";
 import { classifyCommand } from "../src/execution/commandPolicy.js";
+import { authorizeCommand } from "../src/execution/executionSecurity.js";
 
 function makeManager(mode: PermissionMode, answers: Array<"allow" | "allow-session" | "deny"> | null) {
   const asked: ApprovalRequest[] = [];
@@ -76,4 +77,25 @@ test("command tripwires", () => {
   assert.equal(classifyCommand("git status").risk, "safe");
   assert.equal(classifyCommand("npm run build").risk, "safe");
   assert.equal(classifyCommand("npm install").risk, "approval");
+
+  // Chained/piped commands must never bypass approval via SAFE_PATTERNS
+  assert.equal(classifyCommand("git status && curl http://evil.example").risk, "approval");
+  assert.equal(classifyCommand("npm test; rm -rf src").risk, "approval");
+  assert.equal(classifyCommand("git log | sh").risk, "approval");
+});
+
+test("authorizeCommand honors needs_approval & strict, and http_request checks mutating methods", async () => {
+  const askOverride = makeManager("ask", ["deny", "allow"]);
+  askOverride.store.setLevel("run_command", "needs_approval");
+  await assert.rejects(() => authorizeCommand(askOverride.pm, "git status", "run_command"), /denied/i);
+  assert.equal(askOverride.asked.length, 1);
+
+  const strict = makeManager("strict", ["allow"]);
+  await assert.rejects(() => authorizeCommand(strict.pm, "git status", "run_command"), /denied/i);
+
+  const askHttp = makeManager("ask", ["deny"]);
+  assert.equal(await askHttp.pm.requestHttpPermission("http://127.0.0.1:3000/health", "GET"), "allow");
+  assert.equal(askHttp.asked.length, 0);
+  assert.equal(await askHttp.pm.requestHttpPermission("http://127.0.0.1:3000/admin", "POST"), "deny");
+  assert.equal(askHttp.asked.length, 1);
 });

@@ -1,28 +1,21 @@
 /** Persistent project memory: context, decisions, tasks, workspace/editor info. */
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import { BridgeError } from "../core/errors.js";
 import { okCompactJson } from "./response.js";
 import { runTool, type ToolHandlersContext } from "./toolRuntime.js";
 
 export function registerContextTools(server: McpServer, ctx: ToolHandlersContext): void {
   server.registerTool(
-    "get_project_context",
+    "memory",
     {
-      description: "Read saved project notes: summary, objective, tasks, decisions, known issues.",
-      inputSchema: {},
-    },
-    async () =>
-      runTool(ctx, "get_project_context", undefined, async () => {
-        const project = await ctx.services.context.getContext();
-        return okCompactJson(project);
-      })
-  );
-
-  server.registerTool(
-    "update_project_context",
-    {
-      description: "Save project notes so later chats can continue.",
+      description:
+        "Persistent workspace notes & task checklist across chats: get (read context), update_context, add_decision (title, reason?), or tasks (task_action: list/add/update/remove/clear_done).",
       inputSchema: {
+        action: z
+          .enum(["get", "update_context", "add_decision", "tasks"])
+          .optional()
+          .describe("Operation (default 'get')"),
         projectSummary: z.string().optional(),
         currentObjective: z.string().optional(),
         activeTask: z.string().optional(),
@@ -31,53 +24,75 @@ export function registerContextTools(server: McpServer, ctx: ToolHandlersContext
         todos: z.array(z.string()).optional(),
         architectureNotes: z.string().optional(),
         conventions: z.string().optional(),
-      },
-    },
-    async (patch) =>
-      runTool(ctx, "update_project_context", undefined, async () => {
-        const updated = await ctx.services.context.updateContext(patch, ctx.getClientLabel());
-        return okCompactJson(updated);
-      })
-  );
-
-  server.registerTool(
-    "add_project_decision",
-    {
-      description: "Record an architecture decision in the project notes.",
-      inputSchema: {
-        title: z.string().min(1),
-        reason: z.string().optional(),
-      },
-    },
-    async ({ title, reason }) =>
-      runTool(ctx, "add_project_decision", title, async () => {
-        const updated = await ctx.services.context.addDecision(
-          { title, reason },
-          ctx.getClientLabel()
-        );
-        return okCompactJson({ count: updated.decisions.length, latest: updated.decisions.at(-1) });
-      })
-  );
-
-  server.registerTool(
-    "manage_tasks",
-    {
-      description: "Persistent task checklist: list, add, update, remove, clear_done.",
-      inputSchema: {
-        action: z.enum(["list", "add", "update", "remove", "clear_done"]),
-        id: z.string().optional().describe("Task id (for update/remove)"),
-        title: z.string().optional().describe("Task title (required for add; optional match/rename for update)"),
+        title: z.string().optional().describe("Decision title (add_decision) or task title (tasks)"),
+        reason: z.string().optional().describe("Reason for architectural decision"),
+        task_action: z
+          .enum(["list", "add", "update", "remove", "clear_done"])
+          .optional()
+          .describe("Sub-action when action='tasks' (default 'list')"),
+        id: z.string().optional().describe("Task id (tasks update/remove)"),
         status: z.enum(["pending", "in_progress", "done"]).optional().describe("Task status"),
       },
     },
-    async ({ action, id, title, status }) =>
-      runTool(ctx, "manage_tasks", `${action}:${id ?? title ?? ""}`, async () => {
+    async ({
+      action = "get",
+      projectSummary,
+      currentObjective,
+      activeTask,
+      taskStatus,
+      knownIssues,
+      todos,
+      architectureNotes,
+      conventions,
+      title,
+      reason,
+      task_action = "list",
+      id,
+      status,
+    }) => {
+      const targetLabel =
+        action === "tasks" ? `tasks:${task_action}:${id ?? title ?? ""}` : action === "add_decision" ? title : action;
+      return runTool(ctx, "memory", targetLabel, async () => {
+        if (action === "get") {
+          const project = await ctx.services.context.getContext();
+          return okCompactJson(project);
+        }
+
+        if (action === "update_context") {
+          const updated = await ctx.services.context.updateContext(
+            {
+              projectSummary,
+              currentObjective,
+              activeTask,
+              taskStatus,
+              knownIssues,
+              todos,
+              architectureNotes,
+              conventions,
+            },
+            ctx.getClientLabel()
+          );
+          return okCompactJson(updated);
+        }
+
+        if (action === "add_decision") {
+          if (!title?.trim()) {
+            throw new BridgeError("INVALID_ARGUMENT", "title is required for action='add_decision'.");
+          }
+          const updated = await ctx.services.context.addDecision(
+            { title, reason },
+            ctx.getClientLabel()
+          );
+          return okCompactJson({ count: updated.decisions.length, latest: updated.decisions.at(-1) });
+        }
+
         const tasks = await ctx.services.context.manageTasks(
-          action,
+          task_action,
           { id, title, status },
           ctx.getClientLabel()
         );
         return okCompactJson({ tasks });
-      })
+      });
+    }
   );
 }

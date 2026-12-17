@@ -3,101 +3,120 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { BridgeError } from "../core/errors.js";
 import { isSensitivePath, normalizeRelativePath } from "../security/sensitivePathDetector.js";
-import { okText } from "./response.js";
+import { okCompactJson, okText } from "./response.js";
 import { runTool, type ToolHandlersContext } from "./toolRuntime.js";
 
 export function registerGitTools(server: McpServer, ctx: ToolHandlersContext): void {
   server.registerTool(
-    "git_status",
+    "git_read",
     {
-      description: "Git status. path selects a nested repo.",
+      description:
+        "Read git state: status (default), branch, diff (unstaged), staged_diff, log, or show (revision).",
       inputSchema: {
-        path: z.string().optional().describe("Nested repo folder"),
+        action: z
+          .enum(["status", "branch", "diff", "staged_diff", "log", "show"])
+          .optional()
+          .describe("Git read operation (default 'status')"),
+        path: z.string().optional().describe("File scope or nested repo folder"),
+        statOnly: z.boolean().optional().describe("Diff/show: only --stat summary"),
+        maxBytes: z.number().int().positive().optional().describe("Max diff/show bytes (default 65536)"),
+        maxCount: z.number().int().positive().optional().describe("Max commits for action='log' (default 20)"),
+        revision: z.string().optional().describe("Commit/ref for action='show' (default 'HEAD')"),
       },
     },
-    async ({ path: scope }) =>
-      runTool(ctx, "git_status", scope, async () => okText(await ctx.services.git.status(scope)))
+    async ({ action = "status", path: scope, statOnly, maxBytes, maxCount, revision }) => {
+      return runTool(ctx, "git_read", scope ?? revision ?? action, async () => {
+        switch (action) {
+          case "status":
+            return okText(await ctx.services.git.status(scope));
+
+          case "branch":
+            return okText(await ctx.services.git.branch(scope));
+
+          case "diff": {
+            let includeSensitive = false;
+            if (scope && isSensitivePath(normalizeRelativePath(scope))) {
+              const decision = await ctx.permissions.requestReadPermission(
+                normalizeRelativePath(scope),
+                "git_read"
+              );
+              if (decision === "deny") {
+                throw new BridgeError("USER_PERMISSION_DENIED", "Diff denied by policy.");
+              }
+              includeSensitive = true;
+            }
+            return okText(await ctx.services.git.diff(scope, includeSensitive, { statOnly, maxBytes }));
+          }
+
+          case "staged_diff": {
+            if (scope && isSensitivePath(normalizeRelativePath(scope))) {
+              const decision = await ctx.permissions.requestReadPermission(
+                normalizeRelativePath(scope),
+                "git_read"
+              );
+              if (decision === "deny") {
+                throw new BridgeError("USER_PERMISSION_DENIED", "Diff denied by policy.");
+              }
+            }
+            return okText(await ctx.services.git.stagedDiff(scope, { statOnly, maxBytes }));
+          }
+
+          case "log":
+            return okText(await ctx.services.git.log(maxCount ?? 20, scope));
+
+          case "show":
+            return okText(await ctx.services.git.show(revision ?? "HEAD", { statOnly, maxBytes }, scope));
+        }
+      });
+    }
   );
 
   server.registerTool(
-    "git_branch",
+    "git_write",
     {
-      description: "Current git branch. path selects a nested repo.",
+      description:
+        "Stage files or commit staged changes: action='stage' (with paths[]) or action='commit' (with message). dry_run: true previews.",
       inputSchema: {
-        path: z.string().optional().describe("Nested repo folder"),
+        action: z.enum(["stage", "commit"]).describe("Git write operation"),
+        paths: z.array(z.string()).min(1).optional().describe("Workspace-relative paths (or ['.']) for action='stage'"),
+        message: z.string().optional().describe("Commit message for action='commit'"),
+        dry_run: z.boolean().optional().describe("Preview without modifying git index/history"),
       },
     },
-    async ({ path: scope }) =>
-      runTool(ctx, "git_branch", scope, async () => okText(await ctx.services.git.branch(scope)))
-  );
-
-  server.registerTool(
-    "git_diff",
-    {
-      description: "Unstaged diff (bounded). statOnly for a summary.",
-      inputSchema: {
-        path: z.string().optional().describe("Scope"),
-        statOnly: z.boolean().optional().describe("Only --stat"),
-        maxBytes: z.number().int().positive().optional().describe("Max diff bytes (default 65536)"),
-      },
-    },
-    async ({ path: scope, statOnly, maxBytes }) => {
-      return runTool(ctx, "git_diff", scope, async () => {
-        let includeSensitive = false;
-        if (scope && isSensitivePath(normalizeRelativePath(scope))) {
-          const decision = await ctx.permissions.requestReadPermission(
-            normalizeRelativePath(scope),
-            "git_diff"
+    async ({ action, paths, message, dry_run }) => {
+      if (action === "stage") {
+        return runTool(ctx, "git_write", paths?.join(", ") ?? "(stage)", async () => {
+          if (!paths || paths.length === 0) {
+            throw new BridgeError("INVALID_ARGUMENT", "paths[] is required for action='stage'.");
+          }
+          if (dry_run) {
+            return okCompactJson({ dryRun: true, action: "stage", paths });
+          }
+          const decision = await ctx.permissions.requestCommandPermission(
+            `git add -- ${paths.join(" ")}`,
+            "git_write"
           );
           if (decision === "deny") {
-            throw new BridgeError("USER_PERMISSION_DENIED", "Diff denied by policy.");
+            throw new BridgeError("USER_PERMISSION_DENIED", "git stage denied by policy.");
           }
-          includeSensitive = true;
-        }
-        const text = await ctx.services.git.diff(scope, includeSensitive, { statOnly, maxBytes });
-        return okText(text);
-      });
-    }
-  );
+          return okText(await ctx.services.git.stage(paths));
+        });
+      }
 
-  server.registerTool(
-    "git_stage",
-    {
-      description: "Stage files for commit (.env and secret files are refused).",
-      inputSchema: {
-        paths: z.array(z.string()).min(1).describe("Workspace-relative file paths (or ['.']) to stage"),
-      },
-    },
-    async ({ paths }) => {
-      return runTool(ctx, "git_stage", paths.join(", "), async () => {
-        const decision = await ctx.permissions.requestCommandPermission(
-          `git add -- ${paths.join(" ")}`,
-          "git_stage"
-        );
-        if (decision === "deny") {
-          throw new BridgeError("USER_PERMISSION_DENIED", "git_stage denied by policy.");
+      return runTool(ctx, "git_write", "commit", async () => {
+        if (!message?.trim()) {
+          throw new BridgeError("INVALID_ARGUMENT", "message is required for action='commit'.");
         }
-        return okText(await ctx.services.git.stage(paths));
-      });
-    }
-  );
-
-  server.registerTool(
-    "git_commit",
-    {
-      description: "Commit staged changes.",
-      inputSchema: {
-        message: z.string().min(1),
-      },
-    },
-    async ({ message }) => {
-      return runTool(ctx, "git_commit", undefined, async () => {
+        if (dry_run) {
+          const staged = await ctx.services.git.stagedDiff(undefined, { statOnly: true });
+          return okCompactJson({ dryRun: true, action: "commit", message, stagedStat: staged });
+        }
         const decision = await ctx.permissions.requestCommandPermission(
           `git commit -m ${JSON.stringify(message)}`,
-          "git_commit"
+          "git_write"
         );
         if (decision === "deny") {
-          throw new BridgeError("USER_PERMISSION_DENIED", "git_commit denied by policy.");
+          throw new BridgeError("USER_PERMISSION_DENIED", "git commit denied by policy.");
         }
         return okText(await ctx.services.git.commit(message));
       });

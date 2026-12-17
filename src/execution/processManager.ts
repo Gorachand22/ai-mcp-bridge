@@ -49,7 +49,20 @@ interface ManagedProcess {
   waiters: Set<() => void>;
 }
 
+import { findPwsh } from "./commandRunner.js";
+
 const PORT_LINE = /\blisten(?:ing)?(?:\s+on)?\s+(?:port\s+)?(\d{2,5})\b/i;
+const SERVER_PORT_URL_LINE =
+  /(?:listen(?:ing)?|serving|running|local:|url:?|started|bound)\b[^\r\n]*?(?:https?:\/\/[^\s:]+:|port\s+|127\.0\.0\.1:|localhost:|0\.0\.0\.0:|\[::\]:)(\d{2,5})\b/i;
+const LOCAL_URL_PORT =
+  /https?:\/\/(?:127\.0\.0\.1|localhost|0\.0\.0\.0|\[::\]|\[::1\]):(\d{2,5})\b/i;
+
+export function extractListeningPort(text: string): number | undefined {
+  const m = text.match(SERVER_PORT_URL_LINE) ?? text.match(LOCAL_URL_PORT) ?? text.match(PORT_LINE);
+  if (!m) return undefined;
+  const port = Number(m[1]);
+  return port > 0 && port <= 65535 ? port : undefined;
+}
 
 export class ProcessManager {
   private readonly processes = new Map<string, ManagedProcess>();
@@ -97,6 +110,7 @@ export class ProcessManager {
       cwd,
       windowsHide: true,
       windowsVerbatimArguments: useWinCmd,
+      detached: process.platform !== "win32",
       stdio: "pipe",
       env: minimalEnv(),
       shell: false,
@@ -179,12 +193,9 @@ export class ProcessManager {
         }
       }
 
-      const portMatch = str.match(PORT_LINE);
-      if (portMatch) {
-        const port = Number(portMatch[1]);
-        if (port > 0 && port <= 65535) {
-          entry.listeningPort = port;
-        }
+      const port = extractListeningPort(str);
+      if (port !== undefined) {
+        entry.listeningPort = port;
       }
       notify();
     };
@@ -332,31 +343,65 @@ export class ProcessManager {
       return;
     }
 
+    entry.status = "stopped";
+    const pid = entry.child.pid;
+
+    if (process.platform === "win32") {
+      const childrenByParent = pid ? await probeProcessParents().catch(() => new Map<number, number[]>()) : new Map<number, number[]>();
+      const tree = pid ? collectDescendantPids(pid, childrenByParent) : new Set<number>();
+
+      if (pid) {
+        if (!force) {
+          // Try graceful tree termination first; if console process rejects it, escalate to /f /t.
+          await runQuickStdout("taskkill", ["/pid", String(pid), "/t"], 1500);
+          await waitForExit(entry.child, 1000);
+        }
+        await runQuickStdout("taskkill", ["/pid", String(pid), "/f", "/t"], 3000);
+        for (const childPid of tree) {
+          if (childPid !== pid) {
+            await runQuickStdout("taskkill", ["/pid", String(childPid), "/f"], 1500);
+          }
+        }
+      } else {
+        try {
+          entry.child.kill("SIGKILL");
+        } catch {
+          // ignore
+        }
+      }
+      await waitForExit(entry.child, 1500);
+      return;
+    }
+
     if (!force) {
       try {
-        entry.child.kill("SIGTERM");
+        if (pid) process.kill(-pid, "SIGTERM");
+        else entry.child.kill("SIGTERM");
       } catch {
-        // ignore
+        try {
+          entry.child.kill("SIGTERM");
+        } catch {
+          // ignore
+        }
       }
-      await waitForExit(entry.child, 5000);
-      if (entry.status === "running") {
+      await waitForExit(entry.child, 3000);
+      if (entry.child.exitCode === null) {
         force = true;
       }
     }
 
-    if (force && entry.status === "running") {
+    if (force && entry.child.exitCode === null) {
       try {
-        if (process.platform === "win32" && entry.child.pid) {
-          spawn("taskkill", ["/pid", String(entry.child.pid), "/f", "/t"], { stdio: "ignore" });
-        } else {
-          entry.child.kill("SIGKILL");
-        }
+        if (pid) process.kill(-pid, "SIGKILL");
+        else entry.child.kill("SIGKILL");
       } catch {
-        // ignore
+        try {
+          entry.child.kill("SIGKILL");
+        } catch {
+          // ignore
+        }
       }
-      entry.status = "stopped";
-    } else if (entry.status === "running") {
-      entry.status = "stopped";
+      await waitForExit(entry.child, 1500);
     }
   }
 
@@ -373,6 +418,29 @@ export class ProcessManager {
       }
     }
     return out;
+  }
+
+  async findListeningServersAsync(): Promise<
+    { port: number; protocol: "http"; status: "listening"; processId: string }[]
+  > {
+    const running = [...this.processes.values()].filter((p) => p.status === "running");
+    const unresolved = running.filter((p) => !p.listeningPort && p.child.pid);
+    if (unresolved.length > 0) {
+      const osSockets = await probeOsListeningPorts().catch(() => []);
+      if (osSockets.length > 0) {
+        const childrenByParent = await probeProcessParents().catch(() => new Map<number, number[]>());
+        for (const p of unresolved) {
+          const rootPid = p.child.pid;
+          if (!rootPid) continue;
+          const tree = collectDescendantPids(rootPid, childrenByParent);
+          const match = osSockets.find((s) => tree.has(s.pid));
+          if (match) {
+            p.listeningPort = match.port;
+          }
+        }
+      }
+    }
+    return this.findListeningServers();
   }
 
   private toSummary(p: ManagedProcess): ManagedProcessSummary {
@@ -433,6 +501,110 @@ function minimalEnv(): NodeJS.ProcessEnv {
   env.CI = "true";
   env.FORCE_COLOR = "0";
   return env;
+}
+
+function collectDescendantPids(rootPid: number, childrenByParent: Map<number, number[]>): Set<number> {
+  const seen = new Set<number>([rootPid]);
+  const queue = [rootPid];
+  while (queue.length > 0) {
+    const cur = queue.shift()!;
+    for (const child of childrenByParent.get(cur) ?? []) {
+      if (!seen.has(child)) {
+        seen.add(child);
+        queue.push(child);
+      }
+    }
+  }
+  return seen;
+}
+
+function runQuickStdout(exe: string, args: string[], timeoutMs = 2500): Promise<string> {
+  return new Promise((resolve) => {
+    let out = "";
+    let done = false;
+    const child = spawn(exe, args, { windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+    const finish = (text: string) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(text);
+    };
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // ignore
+      }
+      finish("");
+    }, timeoutMs);
+    child.stdout?.on("data", (d) => {
+      if (out.length < 512 * 1024) out += String(d);
+    });
+    child.on("error", () => finish(""));
+    child.on("close", () => finish(out));
+  });
+}
+
+async function probeOsListeningPorts(): Promise<Array<{ pid: number; port: number }>> {
+  const out: Array<{ pid: number; port: number }> = [];
+  if (process.platform === "win32") {
+    const text = await runQuickStdout("netstat", ["-ano", "-p", "TCP"]);
+    for (const line of text.split(/\r?\n/)) {
+      if (!/\bLISTENING\b/i.test(line)) continue;
+      const m = line.trim().match(/^TCP\s+\S+:(\d+)\s+\S+\s+LISTENING\s+(\d+)$/i);
+      if (m) {
+        const port = Number(m[1]);
+        const pid = Number(m[2]);
+        if (port > 0 && port <= 65535 && pid > 0) out.push({ pid, port });
+      }
+    }
+    return out;
+  }
+  const ssOut = await runQuickStdout("ss", ["-ltnp"]);
+  for (const line of ssOut.split(/\r?\n/)) {
+    const pm = line.match(/:(\d+)\s/);
+    const pidm = line.match(/pid=(\d+)/);
+    if (pm && pidm) {
+      const port = Number(pm[1]);
+      const pid = Number(pidm[1]);
+      if (port > 0 && port <= 65535 && pid > 0) out.push({ pid, port });
+    }
+  }
+  return out;
+}
+
+async function probeProcessParents(): Promise<Map<number, number[]>> {
+  const map = new Map<number, number[]>();
+  const add = (pid: number, ppid: number) => {
+    if (!Number.isFinite(pid) || !Number.isFinite(ppid) || pid <= 0) return;
+    const arr = map.get(ppid) ?? [];
+    arr.push(pid);
+    map.set(ppid, arr);
+  };
+  if (process.platform === "win32") {
+    const psExe = findPwsh() ?? "powershell.exe";
+    const raw = await runQuickStdout(
+      psExe,
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId),$($_.ParentProcessId)\" }",
+      ],
+      6000
+    );
+    for (const line of raw.split(/\r?\n/)) {
+      const [p, pp] = line.trim().split(",");
+      if (p && pp) add(Number(p), Number(pp));
+    }
+    return map;
+  }
+  const psOut = await runQuickStdout("ps", ["-eo", "pid=,ppid="]);
+  for (const line of psOut.split(/\r?\n/)) {
+    const parts = line.trim().split(/\s+/);
+    if (parts.length >= 2) add(Number(parts[0]), Number(parts[1]));
+  }
+  return map;
 }
 
 function waitForExit(child: ChildProcessWithoutNullStreams, ms: number): Promise<void> {

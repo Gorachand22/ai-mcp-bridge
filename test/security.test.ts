@@ -5,6 +5,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { isAllowedHost } from "../src/mcp/server.js";
+import { clientKey } from "../src/auth/rateLimiter.js";
 import { EditHistoryStore } from "../src/workspace/editing.js";
 
 test("DNS-rebinding guard accepts loopback and trusted hosts only", () => {
@@ -78,4 +79,21 @@ test("run_command with powershell.exe uses PowerShell 7 when installed (&& and S
   } finally {
     await bridge.close();
   }
+});
+
+test("clientKey ignores spoofed X-Forwarded-For from non-loopback and prefers right-most proxy hop", () => {
+  const makeReq = (remoteAddress: string, headers: Record<string, string>) =>
+    ({ socket: { remoteAddress }, headers }) as unknown as http.IncomingMessage;
+
+  // Non-loopback connection ignores forwarded headers completely
+  assert.equal(
+    clientKey(makeReq("198.51.100.4", { "x-forwarded-for": "1.2.3.4", "x-real-ip": "5.6.7.8" })),
+    "198.51.100.4"
+  );
+
+  // Loopback tunnel uses right-most non-loopback hop (cannot spoof left-most entry)
+  assert.equal(
+    clientKey(makeReq("127.0.0.1", { "x-forwarded-for": "9.9.9.9, 203.0.113.55, 127.0.0.1" })),
+    "203.0.113.55"
+  );
 });

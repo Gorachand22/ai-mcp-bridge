@@ -1,7 +1,11 @@
 import { isSensitivePath } from "./sensitivePathDetector.js";
 import type { DirectoryDeletePreview } from "../workspace/directories.js";
 import type { Logger } from "../logger.js";
-import { READ_ONLY_TOOL_NAMES, type ToolPermissionStore } from "./toolPermissions.js";
+import {
+  READ_ONLY_TOOL_NAMES,
+  type ToolPermissionLevel,
+  type ToolPermissionStore,
+} from "./toolPermissions.js";
 
 export type PermissionDecision = "allow" | "deny";
 export type ReadPermissionDecision = "allow-once" | "deny";
@@ -57,6 +61,14 @@ export class PermissionManager {
 
   isTurboMode(): boolean {
     return this.mode === "turbo";
+  }
+
+  isStrictMode(): boolean {
+    return this.mode === "strict";
+  }
+
+  getToolPolicy(toolName: string): ToolPermissionLevel {
+    return this.toolPermissions.getLevel(toolName);
   }
 
   private async evaluatePolicy(
@@ -153,23 +165,23 @@ export class PermissionManager {
   }
 
   async requestDeleteDirectoryPermission(preview: DirectoryDeletePreview): Promise<PermissionDecision> {
-    return this.evaluatePolicy("delete_directory", preview.relativePath, { destructive: true });
+    return this.evaluatePolicy("manage_fs", preview.relativePath, { destructive: true });
   }
 
   async requestCreatePermission(relativePath: string): Promise<PermissionDecision> {
-    return this.evaluatePolicy("create_file", relativePath, {
+    return this.evaluatePolicy("write_file", relativePath, {
       sensitive: isSensitivePath(relativePath),
     });
   }
 
   async requestCreateDirectoryPermission(relativePath: string): Promise<PermissionDecision> {
-    return this.evaluatePolicy("create_directory", relativePath, {
+    return this.evaluatePolicy("manage_fs", relativePath, {
       sensitive: isSensitivePath(relativePath),
     });
   }
 
   async requestSensitiveSearchPermission(relativePath: string): Promise<ReadPermissionDecision> {
-    const decision = await this.evaluatePolicy("search_file", relativePath, { sensitive: true });
+    const decision = await this.evaluatePolicy("search", relativePath, { sensitive: true });
     return decision === "allow" ? "allow-once" : "deny";
   }
 
@@ -185,19 +197,22 @@ export class PermissionManager {
     });
   }
 
-  async requestHttpPermission(url: string, _method: string): Promise<PermissionDecision> {
-    return this.evaluatePolicy("http_request", url);
+  async requestHttpPermission(url: string, method: string): Promise<PermissionDecision> {
+    const isReadOnly = /^(GET|HEAD|OPTIONS)$/i.test(method.trim());
+    return this.evaluatePolicy("http_request", `${method.toUpperCase()} ${url}`, {
+      destructive: !isReadOnly,
+    });
   }
 
   async requestDeletePermission(relativePath: string): Promise<PermissionDecision> {
-    return this.evaluatePolicy("delete_file", relativePath, {
+    return this.evaluatePolicy("manage_fs", relativePath, {
       sensitive: isSensitivePath(relativePath),
       destructive: true,
     });
   }
 
   async requestMovePermission(fromPath: string, toPath: string): Promise<PermissionDecision> {
-    return this.evaluatePolicy("move_path", `${fromPath} -> ${toPath}`, {
+    return this.evaluatePolicy("manage_fs", `${fromPath} -> ${toPath}`, {
       sensitive: isSensitivePath(fromPath) || isSensitivePath(toPath),
       destructive: true,
     });

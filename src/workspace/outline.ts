@@ -91,8 +91,69 @@ function parsePythonOutline(lines: string[]): OutlineSymbol[] {
   const stack: Array<{ indent: number; sym: OutlineSymbol }> = [];
   const defRegex = /^(\s*)(?:async\s+)?(def|class)\s+([A-Za-z_][A-Za-z0-9_]*)/;
 
+  let tripleQuote: '"""' | "'''" | null = null;
+  let bracketDepth = 0;
+
+  const trimTrailingBlankEnd = (startLine1: number, exclusiveEnd0: number): number => {
+    let end0 = exclusiveEnd0 - 1;
+    while (end0 >= startLine1 && (lines[end0] ?? "").trim() === "") {
+      end0--;
+    }
+    return Math.max(startLine1, end0 + 1);
+  };
+
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
+    const startedMultiline = tripleQuote !== null || bracketDepth > 0;
+
+    // Scan string / bracket state so column-0 docstring lines or multiline calls never close blocks.
+    let singleQuote: "'" | '"' | null = null;
+    for (let c = 0; c < line.length; c++) {
+      const ch = line[c]!;
+      if (tripleQuote) {
+        if (ch === "\\") {
+          c++;
+          continue;
+        }
+        if (line.startsWith(tripleQuote, c)) {
+          tripleQuote = null;
+          c += 2;
+        }
+        continue;
+      }
+      if (singleQuote) {
+        if (ch === "\\") {
+          c++;
+          continue;
+        }
+        if (ch === singleQuote) {
+          singleQuote = null;
+        }
+        continue;
+      }
+      if (ch === "#") break;
+      if (line.startsWith('"""', c)) {
+        tripleQuote = '"""';
+        c += 2;
+        continue;
+      }
+      if (line.startsWith("'''", c)) {
+        tripleQuote = "'''";
+        c += 2;
+        continue;
+      }
+      if (ch === "'" || ch === '"') {
+        singleQuote = ch;
+        continue;
+      }
+      if (ch === "(" || ch === "[" || ch === "{") bracketDepth++;
+      else if (ch === ")" || ch === "]" || ch === "}") bracketDepth = Math.max(0, bracketDepth - 1);
+    }
+
+    if (startedMultiline) {
+      continue;
+    }
+
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith("#")) {
       continue;
@@ -100,7 +161,7 @@ function parsePythonOutline(lines: string[]): OutlineSymbol[] {
     const indent = line.length - line.trimStart().length;
     while (stack.length > 0 && indent <= stack[stack.length - 1]!.indent) {
       const closed = stack.pop()!;
-      closed.sym.endLine = i;
+      closed.sym.endLine = trimTrailingBlankEnd(closed.sym.line, i);
     }
     const m = line.match(defRegex);
     if (m) {
@@ -114,6 +175,11 @@ function parsePythonOutline(lines: string[]): OutlineSymbol[] {
       symbols.push(sym);
       stack.push({ indent, sym });
     }
+  }
+
+  while (stack.length > 0) {
+    const closed = stack.pop()!;
+    closed.sym.endLine = trimTrailingBlankEnd(closed.sym.line, lines.length);
   }
   return symbols.slice(0, 300);
 }

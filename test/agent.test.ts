@@ -12,7 +12,7 @@ test("annotations, wait_for (process/port/url/sleep) and bridge_health", async (
     const { tools } = await b.client.listTools();
     const byName = new Map(tools.map((t) => [t.name, t]));
     assert.equal(byName.get("read_file")?.annotations?.readOnlyHint, true);
-    assert.equal(byName.get("delete_file")?.annotations?.destructiveHint, true);
+    assert.equal(byName.get("manage_fs")?.annotations?.destructiveHint, true);
     assert.equal(byName.get("run_command")?.annotations?.openWorldHint, true);
     assert.equal(byName.get("edit_file")?.annotations?.readOnlyHint, false);
     assert.equal(byName.get("edit_file")?.annotations?.destructiveHint, false);
@@ -23,11 +23,14 @@ test("annotations, wait_for (process/port/url/sleep) and bridge_health", async (
     assert.equal(slept.met, true);
     assert.ok(slept.waitedSeconds >= 0.9);
 
-    // Process: wait for a pattern in new output, then for exit.
-    const started = await b.text("start_process", {
+    // Process: wait for a pattern in new output, then for exit (plus instant seconds=0 peek).
+    const started = await b.text("process", {
+      action: "start",
       command: `node -e "setTimeout(()=>console.log('READY 42'),1200);setTimeout(()=>process.exit(3),2500)"`,
     });
     const processId = JSON.parse(started).processId as string;
+    const peek = JSON.parse(await b.text("wait_for", { processId, seconds: 0 }));
+    assert.equal(peek.process.status, "running");
     const ready = JSON.parse(await b.text("wait_for", { processId, pattern: "READY [0-9]+", seconds: 20 }));
     assert.equal(ready.met, true, JSON.stringify(ready));
     assert.equal(ready.process.patternMatched, true);

@@ -84,6 +84,8 @@ const APPROVAL_PATTERNS: { pattern: RegExp; reason: string }[] = [
   { pattern: /\bmigrate\b|\bmigration\b/i, reason: "Database migration" },
 ];
 
+const SHELL_CHAIN_RE = /(?:&&|\|\||[;|`<>]|\$\(|\r|\n)/;
+
 export function classifyCommand(command: string): CommandClassification {
   const trimmed = command.trim();
   if (!trimmed) {
@@ -96,9 +98,11 @@ export function classifyCommand(command: string): CommandClassification {
     }
   }
 
-  for (const pattern of SAFE_PATTERNS) {
-    if (pattern.test(trimmed)) {
-      return { risk: "safe" };
+  if (!SHELL_CHAIN_RE.test(trimmed)) {
+    for (const pattern of SAFE_PATTERNS) {
+      if (pattern.test(trimmed)) {
+        return { risk: "safe" };
+      }
     }
   }
 
