@@ -1,19 +1,11 @@
 /** Helpers for TypeScript/JavaScript language-service lookups consumed by the unified `symbols` tool. */
-import * as path from "node:path";
 import { BridgeError } from "../core/errors.js";
 import { isSensitivePath } from "../security/sensitivePathDetector.js";
 import type { LspLocationItem } from "../lsp/tsLanguageService.js";
 import type { ToolHandlersContext } from "./toolRuntime.js";
 
 export function toWorkspaceRelative(ctx: ToolHandlersContext, fsPath: string): string | undefined {
-  for (const root of ctx.workspace.roots) {
-    const rel = path.relative(root.path, fsPath);
-    if (!rel.startsWith("..") && !path.isAbsolute(rel)) {
-      const normalized = rel.replace(/\\/g, "/");
-      return ctx.workspace.roots.length > 1 ? `${root.name}/${normalized}` : normalized;
-    }
-  }
-  return undefined;
+  return ctx.workspace.toDisplayPath(fsPath, "read");
 }
 
 export function formatLocationList(

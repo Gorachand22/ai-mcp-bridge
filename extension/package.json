@@ -128,6 +128,26 @@
           "type": "boolean",
           "default": true,
           "description": "Accept the auth token as a URL query parameter (?token=) for clients that cannot send headers or use OAuth. URLs are often logged by proxies, so prefer OAuth."
+        },
+        "aiMcpBridge.allowExternalRead": {
+          "type": "boolean",
+          "default": false,
+          "description": "Allow AI MCP tools to read files, list directories, search, and inspect symbols, diagnostics, or git state outside open workspace folders."
+        },
+        "aiMcpBridge.allowExternalWrite": {
+          "type": "boolean",
+          "default": false,
+          "description": "Allow AI MCP tools to edit, create, move, delete files, commit git changes, and run commands outside open workspace folders."
+        },
+        "aiMcpBridge.allowedExternalDrives": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "*"
+          ],
+          "description": "Restrict external folder access to specific drives (for example ['D'] or ['D','F']), or ['*'] for all detected drives."
         }
       }
     }

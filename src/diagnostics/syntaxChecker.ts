@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { detectPython, type PythonInfo } from "../execution/environmentInfo.js";
 import { isSupportedTsFile } from "../lsp/tsLanguageService.js";
 import type { ToolHandlersContext } from "../mcp/toolRuntime.js";
-import { isSensitivePath, normalizeRelativePath } from "../security/sensitivePathDetector.js";
+import { isSensitivePath } from "../security/sensitivePathDetector.js";
 import { globWorkspaceFiles } from "../workspace/glob.js";
 
 export interface FileDiagnostic {
@@ -330,14 +330,14 @@ export async function collectWorkspaceSyntaxDiagnostics(
   const out: FileDiagnostic[] = [];
 
   if (fileFilter) {
-    const rel = normalizeRelativePath(fileFilter);
-    const ext = path.extname(rel).toLowerCase();
+    const resolved = await ctx.services.security.resolvePath(fileFilter, "read");
+    const ext = path.extname(resolved.displayPath).toLowerCase();
     if (ext !== ".py" && ext !== ".json") return [];
+    const absPath = await resolved.fs.resolveRelativePath(resolved.relativePath);
     try {
-      const resolved = await ctx.workspace.resolveAbsolute(rel);
-      const text = await fs.readFile(resolved.absolutePath, "utf8");
-      if (ext === ".json") return checkJsonSyntax(rel, text);
-      return await checkPythonSyntax(rel, text, resolved.fs.root);
+      const text = await fs.readFile(absPath, "utf8");
+      if (ext === ".json") return checkJsonSyntax(resolved.displayPath, text);
+      return await checkPythonSyntax(resolved.displayPath, text, resolved.fs.root);
     } catch {
       return [];
     }

@@ -31,6 +31,7 @@ import {
 } from "../diagnostics/syntaxChecker.js";
 import { isSupportedTsFile } from "../lsp/tsLanguageService.js";
 import { isSensitivePath, normalizeRelativePath } from "../security/sensitivePathDetector.js";
+import type { ResolvedWorkspacePath } from "../security/workspaceManager.js";
 import { okCompactJson, okText } from "./response.js";
 import { isLikelyBinaryBuffer } from "../filesystem/binary.js";
 import type { EditSnapshot } from "../workspace/editing.js";
@@ -73,7 +74,7 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
     async ({ path: filePath, content, create_only, overwrite_only, create_if_missing, dry_run }) => {
       return runTool(ctx, "write_file", filePath, async () => {
         security().assertWriteSize(content);
-        const resolved = await security().resolvePath(filePath);
+        const resolved = await security().resolvePath(filePath, "write");
         const snapshot = await resolved.fs.readFileIfExists(resolved.relativePath);
         if (snapshot === undefined && (overwrite_only || create_if_missing === false)) {
           throw new BridgeError("FILE_NOT_FOUND", "File not found.");
@@ -251,7 +252,7 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
         args.start_line !== undefined ? `${filePath}:${args.start_line}-${args.end_line ?? args.start_line}` : filePath;
 
       return runTool(ctx, "edit_file", targetLabel, async () => {
-        const resolved = await security().resolvePath(filePath);
+        const resolved = await security().resolvePath(filePath, "write");
         const snapshot = await resolved.fs.readFileIfExists(resolved.relativePath);
         if (snapshot === undefined) {
           throw new BridgeError("FILE_NOT_FOUND", "File not found. Use write_file to create new files.");
@@ -395,7 +396,9 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
         if (action === "mkdir") {
           const dirPath = targetPath?.trim();
           if (!dirPath) throw new BridgeError("INVALID_ARGUMENT", "path is required for action='mkdir'.");
-          const resolved = await security().resolvePath(dirPath);
+          const resolved = await security().resolvePath(dirPath, "write", {
+            preferParentForExistingDir: true,
+          });
           if (await pathIsExistingFile(resolved.fs, resolved.relativePath)) {
             throw new BridgeError("PATH_IS_FILE", "Cannot create directory because the target path is an existing file.");
           }
@@ -424,9 +427,14 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
             throw new BridgeError("INVALID_ARGUMENT", "from and to are required for action='move'.");
           }
           security().assertNotProtected(srcInput, "delete");
-          const src = await security().resolvePath(srcInput);
-          const dst = ctx.workspace.pickRootForRelative(dstInput);
-          if (src.rootName !== dst.rootName) {
+          security().assertNotProtected(dstInput, "write");
+          const src = await security().resolvePath(srcInput, "write", {
+            preferParentForExistingDir: true,
+          });
+          const dst = await security().resolvePath(dstInput, "write", {
+            preferParentForExistingDir: true,
+          });
+          if (!src.isExternal && !dst.isExternal && src.rootName !== dst.rootName) {
             throw new BridgeError("OPERATION_NOT_SUPPORTED", "Cross-root move is not supported.");
           }
           await dst.fs.resolveRelativePath(dst.relativePath);
@@ -443,9 +451,12 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
           if (decision === "deny") {
             throw new BridgeError("USER_PERMISSION_DENIED", "Move denied by policy.");
           }
-          await src.fs.movePath(src.relativePath, dst.relativePath);
+          await moveResolvedPath(src, dst);
           if (isSupportedTsFile(src.displayPath) || isSupportedTsFile(dst.displayPath)) {
             ctx.services.lsp.invalidateRoot(src.fs.root);
+            if (dst.fs.root !== src.fs.root) {
+              ctx.services.lsp.invalidateRoot(dst.fs.root);
+            }
           }
           editHistory.record({
             path: src.displayPath,
@@ -463,7 +474,7 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
           const filePath = targetPath?.trim();
           if (!filePath) throw new BridgeError("INVALID_ARGUMENT", "path is required for action='delete_file'.");
           security().assertNotProtected(filePath, "delete");
-          const resolved = await security().resolvePath(filePath);
+          const resolved = await security().resolvePath(filePath, "write");
           const stat = await resolved.fs.statRelative(resolved.relativePath);
           if (stat.isDirectory()) {
             throw new BridgeError("FILE_IS_DIRECTORY", "Use action='delete_dir' to delete directories.");
@@ -519,7 +530,9 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
         const dirPath = targetPath?.trim();
         if (!dirPath) throw new BridgeError("INVALID_ARGUMENT", "path is required for action='delete_dir'.");
         security().assertNotProtected(dirPath, "delete_directory");
-        const resolved = await security().resolvePath(dirPath);
+        const resolved = await security().resolvePath(dirPath, "write", {
+          preferParentForExistingDir: true,
+        });
         const preview = await buildDirectoryDeletePreview(resolved.fs, resolved.relativePath);
         preview.relativePath = resolved.displayPath;
         if (dry_run) {
@@ -562,7 +575,7 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
           const ops = editHistory.listOperations(20);
           return okJson({ operations: ops, hint: ops.length ? "undo_edit({operationId}) or undo_edit({}) for the newest." : "Nothing to undo." });
         }
-        const target = filePath ? (await security().resolvePath(filePath)).displayPath : undefined;
+        const target = filePath ? (await security().resolvePath(filePath, "write")).displayPath : undefined;
         const rounds = target || operationId ? 1 : steps ?? 1;
         const reverted: string[] = [];
 
@@ -595,17 +608,21 @@ export function registerEditTools(server: McpServer, ctx: ToolHandlersContext): 
 
   async function revertSnapshot(snap: EditSnapshot): Promise<string> {
     if (snap.movedTo) {
-      const moved = await security().resolvePath(snap.movedTo);
-      const original = await security().resolvePath(snap.path);
+      const moved = await security().resolvePath(snap.movedTo, "write", {
+        preferParentForExistingDir: true,
+      });
+      const original = await security().resolvePath(snap.path, "write", {
+        preferParentForExistingDir: true,
+      });
       if (!(await moved.fs.fileExists(moved.relativePath)) && !(await directoryExists(moved.fs, moved.relativePath))) {
         return `Skipped move undo: ${moved.displayPath} no longer exists`;
       }
       const decision = await ctx.permissions.requestMovePermission(moved.displayPath, original.displayPath);
       if (decision === "deny") throw new BridgeError("USER_PERMISSION_DENIED", "Undo denied by policy.");
-      await moved.fs.movePath(moved.relativePath, original.relativePath);
+      await moveResolvedPath(moved, original);
       return `Moved back ${moved.displayPath} -> ${original.displayPath} (from ${snap.tool})`;
     }
-    const resolved = await security().resolvePath(snap.path);
+    const resolved = await security().resolvePath(snap.path, "write");
     if (snap.existed && snap.previousContent !== null) {
       const current = await resolved.fs.readFileIfExists(resolved.relativePath);
       if (current === snap.previousContent) return "";
@@ -689,7 +706,7 @@ async function applyPatchPayload(
 
   for (const op of ops) {
     if (op.type === "update") {
-      const resolved = await security().resolvePath(op.path);
+      const resolved = await security().resolvePath(op.path, "write");
       const snapshot = await readVirtual(resolved);
       if (snapshot === undefined) {
         throw new BridgeError("FILE_NOT_FOUND", `Patch target not found: ${op.path}`);
@@ -700,8 +717,11 @@ async function applyPatchPayload(
       let moveToResolved: Awaited<ReturnType<ReturnType<typeof security>["resolvePath"]>> | undefined;
       if (op.moveTo && op.moveTo !== op.path) {
         security().assertNotProtected(op.path, "delete");
-        const dst = ctx.workspace.pickRootForRelative(op.moveTo);
-        if (dst.rootName !== resolved.rootName) {
+        security().assertNotProtected(op.moveTo, "write");
+        const dst = await security().resolvePath(op.moveTo, "write", {
+          preferParentForExistingDir: true,
+        });
+        if (!resolved.isExternal && !dst.isExternal && dst.rootName !== resolved.rootName) {
           throw new BridgeError("OPERATION_NOT_SUPPORTED", "Cross-root move in edit_file patch is not supported.");
         }
         await dst.fs.resolveRelativePath(dst.relativePath);
@@ -751,7 +771,7 @@ async function applyPatchPayload(
       });
     } else if (op.type === "add") {
       security().assertWriteSize(op.content);
-      const resolved = await security().resolvePath(op.path);
+      const resolved = await security().resolvePath(op.path, "write");
       const existing = await readVirtual(resolved);
       if (existing !== undefined) {
         throw new BridgeError("FILE_ALREADY_EXISTS", `File already exists: ${op.path}`);
@@ -771,7 +791,7 @@ async function applyPatchPayload(
       });
     } else if (op.type === "delete") {
       security().assertNotProtected(op.path, "delete");
-      const resolved = await security().resolvePath(op.path);
+      const resolved = await security().resolvePath(op.path, "write");
       const snapshot = await readVirtual(resolved);
       if (snapshot === undefined) {
         throw new BridgeError("FILE_NOT_FOUND", `Delete target not found: ${op.path}`);
@@ -852,7 +872,7 @@ async function applyPatchPayload(
         timestamp: Date.now(),
       });
       if (item.moveToResolved) {
-        await item.resolved.fs.movePath(item.resolved.relativePath, item.moveToResolved.relativePath);
+        await moveResolvedPath(item.resolved, item.moveToResolved);
         editHistory.record({
           path: item.displayPath,
           movedTo: item.moveToResolved.displayPath,
@@ -864,6 +884,7 @@ async function applyPatchPayload(
         if (isSupportedTsFile(item.displayPath) || isSupportedTsFile(item.moveToResolved.displayPath)) {
           tsStructureChanged = true;
           tsRoots.add(item.resolved.fs.root);
+          tsRoots.add(item.moveToResolved.fs.root);
         }
         summary.push(`R ${item.displayPath} -> ${item.moveToResolved.displayPath}`);
         allDiags.push(...(await checkEditedDiagnostics(ctx, item.moveToResolved, item.newContent, false)));
@@ -925,4 +946,40 @@ function parentDirectoryOf(relativeFilePath: string): string {
     return ".";
   }
   return normalized.slice(0, slash);
+}
+
+async function moveResolvedPath(
+  src: ResolvedWorkspacePath,
+  dst: ResolvedWorkspacePath
+): Promise<void> {
+  if (src.fs.root === dst.fs.root) {
+    await src.fs.movePath(src.relativePath, dst.relativePath);
+    return;
+  }
+  const fromAbs = await src.fs.resolveRelativePath(src.relativePath);
+  await fs.stat(fromAbs).catch((err: unknown) => {
+    if ((err as NodeJS.ErrnoException)?.code === "ENOENT") {
+      throw new BridgeError("FILE_NOT_FOUND", `Source path not found: ${src.displayPath}`);
+    }
+    throw err;
+  });
+  const toAbs = await dst.fs.resolveRelativePath(dst.relativePath);
+  const destExists = await fs
+    .stat(toAbs)
+    .then(() => true)
+    .catch(() => false);
+  if (destExists) {
+    throw new BridgeError("FILE_ALREADY_EXISTS", `Destination already exists: ${dst.displayPath}`);
+  }
+  await fs.mkdir(path.dirname(toAbs), { recursive: true });
+  try {
+    await fs.rename(fromAbs, toAbs);
+  } catch (err: unknown) {
+    if ((err as NodeJS.ErrnoException)?.code === "EXDEV") {
+      await fs.cp(fromAbs, toAbs, { recursive: true, errorOnExist: true });
+      await fs.rm(fromAbs, { recursive: true, force: false });
+      return;
+    }
+    throw err;
+  }
 }

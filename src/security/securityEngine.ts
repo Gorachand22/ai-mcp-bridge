@@ -1,7 +1,9 @@
 import * as fs from "node:fs/promises";
+import * as path from "node:path";
 import { BridgeError } from "../core/errors.js";
 import { WorkspacePathError } from "../workspace/filesystem.js";
-import type { WorkspaceManager, ResolvedWorkspacePath } from "./workspaceManager.js";
+import type { ResolvePathOptions, WorkspaceManager, ResolvedWorkspacePath } from "./workspaceManager.js";
+import { isExplicitAbsolutePath, normalizePathInput, type ExternalAccessMode } from "./externalAccess.js";
 import {
   isSensitivePath,
   isSensitiveDirectoryPath,
@@ -42,8 +44,24 @@ export class SecurityEngine {
     };
   }
 
-  assertNotProtected(relativePath: string, operation: FileOperation): void {
-    const picked = this.workspace.pickRootForRelative(relativePath);
+  assertNotProtected(targetPath: string, operation: FileOperation): void {
+    const cleaned = normalizePathInput(targetPath || "");
+    if (isExplicitAbsolutePath(cleaned)) {
+      const abs = path.resolve(cleaned);
+      if (path.dirname(abs) === abs) {
+        throw new BridgeError("PROTECTED_PATH", "Operations deleting or moving a drive or filesystem root are forbidden.");
+      }
+      const normalizedAbs = abs.replace(/\\/g, "/");
+      if (/(?:^|\/)\.git(?:\/|$)/i.test(normalizedAbs)) {
+        throw new BridgeError("PROTECTED_PATH", protectedPathMessage(".git"));
+      }
+      if (/(?:^|\/)node_modules(?:\/|$)/i.test(normalizedAbs)) {
+        throw new BridgeError("PROTECTED_PATH", protectedPathMessage("node_modules"));
+      }
+      return;
+    }
+
+    const picked = this.workspace.pickRootForRelative(targetPath);
     const inner = picked.relativePath;
 
     if (operation === "delete_directory" && isProtectedPath(inner, "delete")) {
@@ -54,9 +72,13 @@ export class SecurityEngine {
     }
   }
 
-  async resolvePath(relativePath: string): Promise<ResolvedWorkspacePath> {
+  async resolvePath(
+    targetPath: string,
+    access: ExternalAccessMode = "read",
+    opts?: ResolvePathOptions
+  ): Promise<ResolvedWorkspacePath> {
     try {
-      return await this.workspace.resolve(relativePath);
+      return await this.workspace.resolve(targetPath, access, opts);
     } catch (err) {
       throw mapPathError(err);
     }
@@ -64,9 +86,10 @@ export class SecurityEngine {
 
   async validateRead(
     relativePath: string,
-    maxBytesOverride?: number
+    maxBytesOverride?: number,
+    access: ExternalAccessMode = "read"
   ): Promise<ResolvedWorkspacePath & { size: number }> {
-    const resolved = await this.resolvePath(relativePath);
+    const resolved = await this.resolvePath(relativePath, access);
     const stat = await resolved.fs.statRelative(resolved.relativePath);
     if (stat.isDirectory()) {
       throw new BridgeError("FILE_IS_DIRECTORY", `Path is a directory, not a file: ${resolved.displayPath}`);

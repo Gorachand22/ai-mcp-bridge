@@ -319,3 +319,92 @@ test("read_file start_line/end_line, large-file outline hint, and parallel multi
     await b.close();
   }
 });
+
+test("External repo workflow: read, edit, symbols, diagnostics, mkdir/move/undo, git, run_command", async () => {
+  const { detectAvailableDrives, driveLetterOf } = await import("../src/security/externalAccess.js");
+  const { execFileSync } = await import("node:child_process");
+  const osMod = await import("node:os");
+  const b = await startBridge("turbo");
+  const extRepo = await fs.mkdtemp(path.join(osMod.tmpdir(), "aimcp-ext-repo-"));
+  const extAlt = await fs.mkdtemp(path.join(osMod.tmpdir(), "aimcp-ext-alt-"));
+
+  try {
+    const drives = await detectAvailableDrives();
+    assert.ok(drives.length >= 1, "should detect at least one system drive");
+
+    const curDrive = driveLetterOf(extRepo);
+    b.services.setExternalAccess({
+      allowExternalRead: true,
+      allowExternalWrite: true,
+      allowedDrives: curDrive ? [curDrive] : ["*"],
+    });
+
+    // Initialize an external git repository outside workspace
+    execFileSync("git", ["init"], { cwd: extRepo, stdio: "ignore" });
+    execFileSync("git", ["config", "user.name", "Bridge Test"], { cwd: extRepo, stdio: "ignore" });
+    execFileSync("git", ["config", "user.email", "bridge@example.com"], { cwd: extRepo, stdio: "ignore" });
+    const pyFile = path.join(extRepo, "calc.py");
+    await fs.writeFile(pyFile, "def add(a, b):\n    return a + b\n", "utf8");
+    execFileSync("git", ["add", "calc.py"], { cwd: extRepo, stdio: "ignore" });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: extRepo, stdio: "ignore" });
+
+    // bridge_health reflects external access policy
+    const health = JSON.parse(await b.text("bridge_health"));
+    assert.equal(health.externalAccess.allowRead, true);
+    assert.equal(health.externalAccess.allowWrite, true);
+
+    // Edit external Python file, inspect symbols + diagnostics, then git_read/git_write
+    const editRes = await b.text("edit_file", {
+      path: pyFile,
+      old_string: "return a + b",
+      new_string: "return (a + b",
+    });
+    assert.match(editRes, /DIAGNOSTICS/);
+
+    const diagRes = JSON.parse(await b.text("get_diagnostics", { file: pyFile }));
+    assert.ok(diagRes.count >= 1, JSON.stringify(diagRes));
+
+    await b.text("edit_file", {
+      path: pyFile,
+      old_string: "return (a + b",
+      new_string: "return a + b + 1",
+    });
+    const syms = JSON.parse(await b.text("symbols", { action: "find", path: extRepo, symbol: "add" }));
+    assert.ok(syms.matches.some((m: { name: string }) => m.name === "add"), JSON.stringify(syms));
+
+    const gitStatus = await b.text("git_read", { action: "status", path: extRepo });
+    assert.match(gitStatus, /Modified: calc\.py/);
+
+    await b.text("git_write", { action: "stage", path: extRepo, paths: ["calc.py"] });
+    const commitOut = await b.text("git_write", { action: "commit", path: extRepo, message: "update add" });
+    assert.match(commitOut, /update add/);
+
+    // manage_fs mkdir + move across external folders + undo_edit
+    const newDir = path.join(extRepo, "nested", "dir");
+    await b.text("manage_fs", { action: "mkdir", path: newDir });
+    const createdFile = path.join(newDir, "note.txt");
+    const movedFile = path.join(extAlt, "note-moved.txt");
+    await b.text("write_file", { path: createdFile, content: "hello external", create_only: true });
+    await b.text("manage_fs", { action: "move", from: createdFile, to: movedFile });
+    assert.equal(await fs.readFile(movedFile, "utf8"), "hello external");
+
+    await b.text("undo_edit", {});
+    assert.equal(await fs.readFile(createdFile, "utf8"), "hello external");
+
+    // run_command in external directory
+    const cmd = JSON.parse(
+      await b.text("run_command", { command: "node -e \"console.log(process.cwd())\"", cwd: extRepo })
+    );
+    assert.equal(cmd.exitCode, 0);
+    assert.equal(path.resolve(cmd.stdout.trim()).toLowerCase(), path.resolve(extRepo).toLowerCase());
+
+    // cleanup inside external dirs via manage_fs
+    await b.text("manage_fs", { action: "delete_dir", path: path.join(extRepo, "nested") });
+    const gone = await fs.stat(path.join(extRepo, "nested")).then(() => true).catch(() => false);
+    assert.equal(gone, false);
+  } finally {
+    await fs.rm(extRepo, { recursive: true, force: true }).catch(() => undefined);
+    await fs.rm(extAlt, { recursive: true, force: true }).catch(() => undefined);
+    await b.close();
+  }
+});

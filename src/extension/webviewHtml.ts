@@ -6,6 +6,7 @@ import type { SkillsSnapshot } from "../skills/skillsManager.js";
 import type { AuditRecord } from "../audit/auditEngine.js";
 import type { PermissionMode } from "../security/permissionManager.js";
 import type { OAuthClientSummary } from "../auth/oauthStore.js";
+import type { DetectedDrive } from "../security/externalAccess.js";
 
 export interface ExtensionUiState {
   running: boolean;
@@ -13,6 +14,10 @@ export interface ExtensionUiState {
   host: string;
   requireAuth: boolean;
   allowQueryToken: boolean;
+  allowExternalRead: boolean;
+  allowExternalWrite: boolean;
+  allowedDrives: string[];
+  availableDrives: DetectedDrive[];
   oauthClients: OAuthClientSummary[];
   permissionMode: PermissionMode;
   publicBaseUrl: string;

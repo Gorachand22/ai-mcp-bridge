@@ -16,6 +16,12 @@ import {
   type ApprovalRequest,
   type PermissionMode,
 } from "../security/permissionManager.js";
+import {
+  detectAvailableDrives,
+  normalizeAllowedDrives,
+  toDisplayAbsolutePath,
+  type DetectedDrive,
+} from "../security/externalAccess.js";
 import type { ExtensionUiState } from "./webviewHtml.js";
 
 const APPROVAL_TIMEOUT_MS = 120_000;
@@ -30,6 +36,7 @@ export class BridgeExtensionController {
   private lastError?: string;
   private auditEmitTimer?: NodeJS.Timeout;
   private approvalQueue: Promise<unknown> = Promise.resolve();
+  private availableDrives: DetectedDrive[] = [];
 
   constructor(private readonly context: vscode.ExtensionContext) {
     const channel = vscode.window.createOutputChannel("AI MCP Bridge");
@@ -44,9 +51,17 @@ export class BridgeExtensionController {
     } as unknown as Logger;
 
     const cfg = vscode.workspace.getConfiguration("aiMcpBridge");
+    const allowExternalRead = cfg.get<boolean>("allowExternalRead", false);
+    const allowExternalWrite = cfg.get<boolean>("allowExternalWrite", false);
+    const allowedDrives = normalizeAllowedDrives(cfg.get<string[]>("allowedExternalDrives", ["*"]));
     this.services = AppServices.create({
       dataDir: context.globalStorageUri.fsPath,
       permissionMode: readMode(cfg.get<string>("permissionMode", DEFAULT_MODE)),
+      externalAccess: {
+        allowExternalRead,
+        allowExternalWrite,
+        allowedDrives,
+      },
       log: this.log,
       ideHooks: {
         getActiveEditor: () => this.readActiveEditor(),
@@ -64,12 +79,36 @@ export class BridgeExtensionController {
     this.services.skills.on("change", () => void this.emitState());
     this.services.toolPermissions.on("change", () => void this.emitState());
     this.services.audit.on("record", () => this.scheduleAuditEmit());
+
+    context.subscriptions.push(
+      vscode.workspace.onDidChangeConfiguration((ev) => {
+        if (
+          ev.affectsConfiguration("aiMcpBridge.allowExternalRead") ||
+          ev.affectsConfiguration("aiMcpBridge.allowExternalWrite") ||
+          ev.affectsConfiguration("aiMcpBridge.allowedExternalDrives")
+        ) {
+          this.syncExternalAccessFromConfig();
+          void this.emitState();
+        }
+      })
+    );
+  }
+
+  private syncExternalAccessFromConfig(): void {
+    const cfg = vscode.workspace.getConfiguration("aiMcpBridge");
+    this.services.setExternalAccess({
+      allowExternalRead: cfg.get<boolean>("allowExternalRead", false),
+      allowExternalWrite: cfg.get<boolean>("allowExternalWrite", false),
+      allowedDrives: normalizeAllowedDrives(cfg.get<string[]>("allowedExternalDrives", ["*"])),
+    });
   }
 
   async init(): Promise<void> {
+    this.syncExternalAccessFromConfig();
     await this.bindCurrentWorkspaces();
     await this.services.hub.init();
     await this.services.skills.init();
+    this.availableDrives = await detectAvailableDrives().catch(() => []);
 
     const cfg = vscode.workspace.getConfiguration("aiMcpBridge");
     if (cfg.get<boolean>("autoStart", true) && this.hasWorkspaceFolder()) {
@@ -174,12 +213,21 @@ export class BridgeExtensionController {
       return true;
     }).length;
 
+    if (this.availableDrives.length === 0) {
+      this.availableDrives = await detectAvailableDrives().catch(() => []);
+    }
+    const ext = this.services.externalAccess;
+
     return {
       running: Boolean(this.serverHandle),
       port: this.serverHandle?.port ?? cfg.get<number>("port", 37190),
       host: this.serverHandle?.host ?? "127.0.0.1",
       requireAuth: cfg.get<boolean>("requireAuth", true),
       allowQueryToken: cfg.get<boolean>("allowQueryToken", true),
+      allowExternalRead: ext.allowExternalRead,
+      allowExternalWrite: ext.allowExternalWrite,
+      allowedDrives: ext.allowedDrives,
+      availableDrives: this.availableDrives,
       oauthClients: this.services.auth.oauth.listClients(),
       permissionMode: this.services.permissionMode,
       publicBaseUrl: cfg.get<string>("publicBaseUrl", ""),
@@ -201,6 +249,7 @@ export class BridgeExtensionController {
     try {
       switch (msg.type) {
         case "ready":
+          this.availableDrives = await detectAvailableDrives().catch(() => this.availableDrives);
           await this.emitState();
           break;
         case "start":
@@ -284,6 +333,39 @@ export class BridgeExtensionController {
             .getConfiguration("aiMcpBridge")
             .update("allowQueryToken", Boolean(msg.value), vscode.ConfigurationTarget.Global);
           await this.restartServer();
+          break;
+        case "setAllowExternalRead": {
+          const val = Boolean(msg.value);
+          this.services.setExternalAccess({ allowExternalRead: val });
+          await vscode.workspace
+            .getConfiguration("aiMcpBridge")
+            .update("allowExternalRead", val, vscode.ConfigurationTarget.Global);
+          await this.emitState();
+          break;
+        }
+        case "setAllowExternalWrite": {
+          const val = Boolean(msg.value);
+          this.services.setExternalAccess({ allowExternalWrite: val });
+          await vscode.workspace
+            .getConfiguration("aiMcpBridge")
+            .update("allowExternalWrite", val, vscode.ConfigurationTarget.Global);
+          await this.emitState();
+          break;
+        }
+        case "setAllowedDrives": {
+          const next = Array.isArray(msg.value)
+            ? normalizeAllowedDrives(msg.value.map(String))
+            : ["*"];
+          this.services.setExternalAccess({ allowedDrives: next });
+          await vscode.workspace
+            .getConfiguration("aiMcpBridge")
+            .update("allowedExternalDrives", next, vscode.ConfigurationTarget.Global);
+          await this.emitState();
+          break;
+        }
+        case "refreshDrives":
+          this.availableDrives = await detectAvailableDrives().catch(() => this.availableDrives);
+          await this.emitState();
           break;
         case "setToolEnabled":
           if (typeof msg.toolName === "string") {
@@ -449,8 +531,12 @@ export class BridgeExtensionController {
       return { active: false };
     }
     const doc = editor.document;
-    const roots = this.services.workspace?.roots ?? [];
-    const rel = toRelative(doc.uri.fsPath, roots.map((r) => r.path));
+    const rel =
+      this.services.workspace?.toDisplayPath(doc.uri.fsPath, "read") ??
+      toRelative(
+        doc.uri.fsPath,
+        (this.services.workspace?.roots ?? []).map((r) => r.path)
+      );
     if (!rel) {
       return { active: false };
     }
@@ -472,12 +558,13 @@ export class BridgeExtensionController {
   private readIdeDiagnostics(fileFilter?: string): IdeDiagnosticItem[] {
     const roots = (this.services.workspace?.roots ?? []).map((r) => r.path);
     const out: IdeDiagnosticItem[] = [];
+    const normalizedFilter = fileFilter ? toDisplayAbsolutePath(fileFilter) : undefined;
     for (const [uri, diags] of vscode.languages.getDiagnostics()) {
       if (uri.scheme !== "file") continue;
       if (/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i.test(uri.fsPath)) continue;
-      const rel = toRelative(uri.fsPath, roots);
+      const rel = this.services.workspace?.toDisplayPath(uri.fsPath, "read") ?? toRelative(uri.fsPath, roots);
       if (!rel) continue;
-      if (fileFilter && rel !== fileFilter.replace(/\\/g, "/")) continue;
+      if (normalizedFilter && rel.toLowerCase() !== normalizedFilter.toLowerCase()) continue;
       for (const d of diags) {
         out.push({
           file: rel,

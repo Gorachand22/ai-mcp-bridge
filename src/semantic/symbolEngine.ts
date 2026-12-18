@@ -5,6 +5,7 @@ import { BridgeError } from "../core/errors.js";
 import { contentSha256 } from "../filesystem/contentHash.js";
 import { isSupportedTsFile, type LspSymbolItem } from "../lsp/tsLanguageService.js";
 import { isSensitivePath } from "../security/sensitivePathDetector.js";
+import { toDisplayAbsolutePath, type ExternalAccessMode } from "../security/externalAccess.js";
 import {
   buildCompactDiff,
   editFileLines,
@@ -71,9 +72,10 @@ export function matchNamePath(
 
 async function collectSymbolsForFile(
   ctx: ToolHandlersContext,
-  displayPath: string
+  displayPath: string,
+  access: ExternalAccessMode = "read"
 ): Promise<ResolvedFileSymbols> {
-  const resolved = await ctx.services.security.validateRead(displayPath);
+  const resolved = await ctx.services.security.validateRead(displayPath, undefined, access);
   const absPath = resolved.fs.absolutePathForRelative(resolved.relativePath);
   const rootPath = resolved.fs.root;
 
@@ -130,7 +132,7 @@ export async function findSymbolsInWorkspace(
 
   let candidateFiles: string[] = [];
   if (options.relative_path?.trim()) {
-    const picked = ctx.workspace.pickRootForRelative(options.relative_path);
+    const picked = await ctx.services.security.resolvePath(options.relative_path, "read");
     const abs = await picked.fs.resolveRelativePath(picked.relativePath);
     const stat = await fs.stat(abs);
     if (stat.isFile()) {
@@ -141,7 +143,11 @@ export async function findSymbolsInWorkspace(
         maxResults: 400,
       });
       candidateFiles = globbed.files.map((f) =>
-        ctx.workspace.roots.length > 1 ? `${picked.rootName}/${f}` : f
+        picked.isExternal
+          ? toDisplayAbsolutePath(path.resolve(picked.fs.root, f))
+          : ctx.workspace.roots.length > 1
+            ? `${picked.rootName}/${f}`
+            : f
       );
     }
   } else {
@@ -278,9 +284,13 @@ export async function findSymbolReferences(
   }
 
   // Fallback word-boundary search for non-TS files
+  const resolvedScope = await ctx.services.security.resolvePath(options.relative_path, "read");
   const escaped = sym.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const searchFs = resolvedScope.isExternal
+    ? resolvedScope.fs
+    : ctx.workspace.pickRootForRelative(options.relative_path).fs;
   const matches = await searchInWorkspace(
-    ctx.workspace.pickRootForRelative(options.relative_path).fs,
+    searchFs,
     `\\b${escaped}\\b`,
     undefined,
     { isRegex: true, caseSensitive: true, maxResults: 100 }
@@ -289,7 +299,9 @@ export async function findSymbolReferences(
     symbol: sym.namePath,
     file: fileSyms.displayPath,
     references: matches.map((m) => ({
-      file: m.file,
+      file: resolvedScope.isExternal
+        ? toDisplayAbsolutePath(path.resolve(searchFs.root, m.file))
+        : m.file,
       line: m.line,
       character: 1,
       text: m.text,
@@ -329,7 +341,7 @@ export async function replaceSymbolBody(
   diff?: string;
   diagnostics?: FileDiagnostic[];
 }> {
-  const fileSyms = await collectSymbolsForFile(ctx, options.relative_path);
+  const fileSyms = await collectSymbolsForFile(ctx, options.relative_path, "write");
   const sym = fileSyms.symbols.find((s) => matchNamePath(s.namePath, options.name_path, false));
   if (!sym) {
     throw new BridgeError(
@@ -338,7 +350,7 @@ export async function replaceSymbolBody(
     );
   }
 
-  const resolved = await ctx.services.security.resolvePath(options.relative_path);
+  const resolved = await ctx.services.security.resolvePath(options.relative_path, "write");
   const snapshot = await resolved.fs.readFileIfExists(resolved.relativePath);
   if (snapshot === undefined) {
     throw new BridgeError("FILE_NOT_FOUND", `File not found: ${options.relative_path}`);
@@ -447,7 +459,7 @@ export async function insertAroundSymbol(
   diff?: string;
   diagnostics?: FileDiagnostic[];
 }> {
-  const fileSyms = await collectSymbolsForFile(ctx, options.relative_path);
+  const fileSyms = await collectSymbolsForFile(ctx, options.relative_path, "write");
   const sym = fileSyms.symbols.find((s) => matchNamePath(s.namePath, options.name_path, false));
   if (!sym) {
     throw new BridgeError(
@@ -456,7 +468,7 @@ export async function insertAroundSymbol(
     );
   }
 
-  const resolved = await ctx.services.security.resolvePath(options.relative_path);
+  const resolved = await ctx.services.security.resolvePath(options.relative_path, "write");
   const snapshot = await resolved.fs.readFileIfExists(resolved.relativePath);
   if (snapshot === undefined) {
     throw new BridgeError("FILE_NOT_FOUND", `File not found: ${options.relative_path}`);
@@ -549,7 +561,7 @@ export async function renameWorkspaceSymbol(
     throw new BridgeError("INVALID_ARGUMENT", `Invalid identifier name: '${options.new_name}'.`);
   }
 
-  const fileSyms = await collectSymbolsForFile(ctx, options.relative_path);
+  const fileSyms = await collectSymbolsForFile(ctx, options.relative_path, "write");
   const sym = fileSyms.symbols.find((s) => matchNamePath(s.namePath, options.name_path, false));
   if (!sym) {
     throw new BridgeError(
@@ -578,7 +590,7 @@ export async function renameWorkspaceSymbol(
   // Group spans by file path
   const byFile = new Map<string, Array<{ start: number; length: number }>>();
   for (const sp of spans) {
-    const rel = toWorkspaceRel(ctx, sp.fsPath);
+    const rel = toWorkspaceRel(ctx, sp.fsPath, "write");
     if (!rel || isSensitivePath(rel)) continue;
     const arr = byFile.get(rel) ?? [];
     arr.push({ start: sp.start, length: sp.length });
@@ -596,7 +608,7 @@ export async function renameWorkspaceSymbol(
   }> = [];
 
   for (const [displayPath, fileSpans] of byFile.entries()) {
-    const resolved = await ctx.services.security.resolvePath(displayPath);
+    const resolved = await ctx.services.security.resolvePath(displayPath, "write");
     const snapshot = await resolved.fs.readFileIfExists(resolved.relativePath);
     if (snapshot === undefined) continue;
 
@@ -664,16 +676,12 @@ export async function renameWorkspaceSymbol(
   };
 }
 
-function toWorkspaceRel(ctx: ToolHandlersContext, fsPath: string): string | undefined {
-  const norm = path.resolve(fsPath);
-  for (const root of ctx.workspace.roots) {
-    const rel = path.relative(path.resolve(root.path), norm);
-    if (!rel.startsWith("..") && !path.isAbsolute(rel)) {
-      const unix = rel.replace(/\\/g, "/");
-      return ctx.workspace.roots.length > 1 ? `${root.name}/${unix}` : unix;
-    }
-  }
-  return undefined;
+function toWorkspaceRel(
+  ctx: ToolHandlersContext,
+  fsPath: string,
+  access: ExternalAccessMode = "read"
+): string | undefined {
+  return ctx.workspace.toDisplayPath(fsPath, access);
 }
 
 async function readSingleLine(fsPath: string, line1Based: number): Promise<string | undefined> {

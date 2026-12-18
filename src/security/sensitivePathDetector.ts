@@ -12,12 +12,12 @@ const SENSITIVE_BASENAMES = new Set([
 const SENSITIVE_EXTENSIONS = [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks"];
 
 const SENSITIVE_PATH_PATTERNS = [
-  /^\.git\/config$/i,
-  /^\.docker\/config\.json$/i,
-  /^config[/\\]secrets(?:[/\\]|$)/i,
-  /^secrets(?:[/\\]|$)/i,
-  /^credentials(?:[/\\]|$)/i,
-  /^\.ssh(?:[/\\]|$)/i,
+  /(?:^|\/)\.git\/config$/i,
+  /(?:^|\/)\.docker\/config\.json$/i,
+  /(?:^|\/)config\/secrets(?:\/|$)/i,
+  /(?:^|\/)secrets(?:\/|$)/i,
+  /(?:^|\/)credentials(?:\/|$)/i,
+  /(?:^|\/)\.ssh(?:\/|$)/i,
 ];
 
 export function normalizeRelativePath(relativePath: string): string {

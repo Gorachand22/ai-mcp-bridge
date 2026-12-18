@@ -1,6 +1,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { normalizeRelativePath } from "../security/sensitivePathDetector.js";
+import { isPathAtOrInside } from "../security/externalAccess.js";
 import { contentSha256 } from "../filesystem/contentHash.js";
 
 export class WorkspacePathError extends Error {
@@ -13,10 +14,24 @@ export class WorkspacePathError extends Error {
 export class WorkspaceFilesystem {
   private readonly workspaceRoot: string;
   private readonly workspaceRootReal: string;
+  private readonly externalGuard?: (absRealPath: string) => void;
 
-  private constructor(workspaceRoot: string, workspaceRootReal: string) {
+  private constructor(
+    workspaceRoot: string,
+    workspaceRootReal: string,
+    externalGuard?: (absRealPath: string) => void
+  ) {
     this.workspaceRoot = workspaceRoot;
     this.workspaceRootReal = workspaceRootReal;
+    this.externalGuard = externalGuard;
+  }
+
+  static createExternalRoot(
+    rootAbs: string,
+    rootReal: string,
+    externalGuard?: (absRealPath: string) => void
+  ): WorkspaceFilesystem {
+    return new WorkspaceFilesystem(path.resolve(rootAbs), rootReal, externalGuard);
   }
 
   static async create(workspaceRoot: string): Promise<WorkspaceFilesystem> {
@@ -80,6 +95,7 @@ export class WorkspaceFilesystem {
         if (!await this.isResolvedPathInsideWorkspace(resolved)) {
           throw new WorkspacePathError("Path resolves outside the workspace.");
         }
+        this.externalGuard?.(resolved);
         return resolved;
       }
       throw err;
@@ -88,6 +104,7 @@ export class WorkspaceFilesystem {
     if (!isPathInside(this.workspaceRootReal, realTarget)) {
       throw new WorkspacePathError("Path resolves outside the workspace (symlink escape).");
     }
+    this.externalGuard?.(realTarget);
 
     return realTarget;
   }
@@ -372,8 +389,7 @@ async function pathIsDirectory(fsApi: WorkspaceFilesystem, relativePath: string)
 }
 
 function isPathInside(root: string, target: string): boolean {
-  const relative = path.relative(root, target);
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+  return isPathAtOrInside(root, target);
 }
 
 export function workspaceFolderName(root: string): string {

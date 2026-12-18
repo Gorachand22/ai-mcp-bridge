@@ -97,6 +97,9 @@
   $("copyToken").onclick = () => copy($("copyToken"), state?.token || "", "Token copied");
   $("rotateToken").onclick = () => vscode.postMessage({ type: "rotateToken" });
   $("queryTokenToggle").onchange = () => vscode.postMessage({ type: "setAllowQueryToken", value: $("queryTokenToggle").checked });
+  $("externalReadToggle").onchange = () => vscode.postMessage({ type: "setAllowExternalRead", value: $("externalReadToggle").checked });
+  $("externalWriteToggle").onchange = () => vscode.postMessage({ type: "setAllowExternalWrite", value: $("externalWriteToggle").checked });
+  $("refreshDrivesBtn").onclick = () => vscode.postMessage({ type: "refreshDrives" });
 
   $("copyLocalUrl").onclick = () => copy($("copyLocalUrl"), localEndpoint(), "Local URL copied");
   $("copyLocalWithToken").onclick = () => copy($("copyLocalWithToken"), withToken(localEndpoint()), "URL with token copied");
@@ -258,6 +261,9 @@
     document.querySelectorAll("#modePills .pill").forEach((p) => p.classList.toggle("active", p.dataset.mode === state.permissionMode));
     $("modeHint").textContent = MODE_HINTS[state.permissionMode] || "";
     $("queryTokenToggle").checked = state.allowQueryToken;
+    $("externalReadToggle").checked = Boolean(state.allowExternalRead);
+    $("externalWriteToggle").checked = Boolean(state.allowExternalWrite);
+    renderDriveScope();
 
     renderOAuthClients();
     renderCategories();
@@ -266,6 +272,58 @@
     renderSkills();
     renderAudit();
     moveIndicator();
+  }
+
+  function renderDriveScope() {
+    const container = $("drivePills");
+    const hint = $("driveScopeHint");
+    if (!container || !hint) return;
+    const allowed = Array.isArray(state.allowedDrives) && state.allowedDrives.length ? state.allowedDrives : ["*"];
+    const isAll = allowed.includes("*");
+    const drives = Array.isArray(state.availableDrives) ? state.availableDrives : [];
+    container.innerHTML = "";
+
+    const addPill = (id, label, titleText, active, onClick) => {
+      const b = document.createElement("button");
+      b.className = "pill" + (active ? " active" : "");
+      b.dataset.drive = id;
+      b.type = "button";
+      b.textContent = label;
+      if (titleText) b.title = titleText;
+      b.setAttribute("aria-pressed", String(active));
+      b.onclick = onClick;
+      container.appendChild(b);
+    };
+
+    addPill("*", "All drives", "Allow all detected drives when external access is enabled", isAll, () => {
+      vscode.postMessage({ type: "setAllowedDrives", value: ["*"] });
+    });
+
+    for (const d of drives) {
+      const active = !isAll && allowed.includes(d.id);
+      addPill(d.id, d.label, d.kind ? d.label + " (" + d.kind + ")" : d.label, active, () => {
+        if (isAll) {
+          vscode.postMessage({ type: "setAllowedDrives", value: [d.id] });
+          return;
+        }
+        const next = active ? allowed.filter((x) => x !== d.id) : [...allowed, d.id];
+        vscode.postMessage({ type: "setAllowedDrives", value: next.length ? next : ["*"] });
+      });
+    }
+
+    const detectedList = drives.map((d) => d.label).join(", ");
+    if (!state.allowExternalRead && !state.allowExternalWrite) {
+      hint.textContent = detectedList
+        ? "Detected drives: " + detectedList + ". Turn on Read or Write above to allow external access."
+        : "Turn on Read or Write above to allow external access.";
+    } else if (isAll) {
+      hint.textContent = detectedList
+        ? "All detected drives allowed (" + detectedList + "). Click a drive pill to lock access to specific drive(s)."
+        : "All drives allowed.";
+    } else {
+      const formatted = allowed.map((id) => (id === "/" ? "/" : id + ":")).join(", ");
+      hint.textContent = "Restricted to " + formatted + " only (other drives blocked). Click another drive to add or 'All drives' to reset.";
+    }
   }
 
   function renderOAuthClients() {

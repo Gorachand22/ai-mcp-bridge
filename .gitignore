@@ -6,6 +6,7 @@ dist/
 extension/dist/
 *.vsix
 *.map
+*.zip
 
 # Local tooling / machine-specific
 .mcp.json

@@ -97,3 +97,115 @@ test("clientKey ignores spoofed X-Forwarded-For from non-loopback and prefers ri
     "203.0.113.55"
   );
 });
+
+test("commandPolicy allows benign README grep while blocking bridge credential extraction", async () => {
+  const { classifyCommand } = await import("../src/execution/commandPolicy.js");
+  const benign = classifyCommand(
+    "Get-Content 'D:\\\\Original Extension\\\\ai_mcp_bridge\\\\README.md' | Select-String -Pattern 'OAuth|token|rotation'"
+  );
+  assert.notEqual(benign.risk, "block", JSON.stringify(benign));
+
+  for (const dangerous of [
+    "Get-Content ~/.ai-mcp-bridge/auth-token",
+    "echo $env:AI_MCP_BRIDGE_TOKEN",
+    "type AppData\\Roaming\\Code\\User\\globalStorage\\ai-mcp-bridge\\auth-token",
+  ]) {
+    const res = classifyCommand(dangerous);
+    assert.equal(res.risk, "block", dangerous);
+  }
+});
+
+test("external access defaults OFF, enforces read vs write toggles, drive scope, symlinks, and bridge credential protection", async () => {
+  const { startBridge } = await import("./helpers.js");
+  const { driveLetterOf, normalizeAllowedDrives } = await import("../src/security/externalAccess.js");
+  const b = await startBridge("turbo");
+  const extParent = await fs.mkdtemp(path.join(os.tmpdir(), "aimcp-ext-sec-"));
+  const extFile = path.join(extParent, "secret_note.txt");
+  const dataDirToken = path.join(b.services.dataDir, "auth-token");
+  await b.services.auth.ensureToken();
+  await fs.writeFile(extFile, "external-hello\nline-two\n", "utf8");
+
+  try {
+    // 1. Default OFF blocks both external read and external write/commands
+    assert.equal(b.services.externalAccess.allowExternalRead, false);
+    assert.equal(b.services.externalAccess.allowExternalWrite, false);
+
+    const readOff = await b.call("read_file", { path: extFile });
+    assert.equal(readOff.isError, true);
+    assert.match(readOff.content[0]?.text ?? "", /PATH_OUTSIDE_WORKSPACE/);
+
+    const listOff = await b.call("list_dir", { path: extParent });
+    assert.equal(listOff.isError, true);
+
+    const writeOff = await b.call("write_file", { path: path.join(extParent, "new.txt"), content: "hi" });
+    assert.equal(writeOff.isError, true);
+
+    const cmdOff = await b.call("run_command", { command: "echo hi", cwd: extParent });
+    assert.equal(cmdOff.isError, true);
+
+    // 2. Read toggle ON allows read/list/search/diagnostics, still blocks write/edit/delete/commands
+    b.services.setExternalAccess({ allowExternalRead: true, allowExternalWrite: false, allowedDrives: ["*"] });
+    const readOn = await b.call("read_file", { path: extFile });
+    assert.notEqual(readOn.isError, true, readOn.content[0]?.text);
+    assert.match(readOn.content[0]?.text ?? "", /external-hello/);
+
+    const listOn = await b.call("list_dir", { path: extParent });
+    assert.notEqual(listOn.isError, true, listOn.content[0]?.text);
+    assert.match(listOn.content[0]?.text ?? "", /secret_note\.txt/);
+
+    const searchOn = await b.call("search", { query: "line-two", path: extParent });
+    assert.notEqual(searchOn.isError, true, searchOn.content[0]?.text);
+    assert.match(searchOn.content[0]?.text ?? "", /secret_note\.txt:2/);
+
+    const stillNoWrite = await b.call("write_file", { path: extFile, content: "mutated" });
+    assert.equal(stillNoWrite.isError, true);
+    assert.match(stillNoWrite.content[0]?.text ?? "", /Allow external folder write/i);
+
+    const stillNoEdit = await b.call("edit_file", { path: extFile, old_string: "external-hello", new_string: "x" });
+    assert.equal(stillNoEdit.isError, true);
+
+    const stillNoDel = await b.call("manage_fs", { action: "delete_file", path: extFile });
+    assert.equal(stillNoDel.isError, true);
+
+    const stillNoCmd = await b.call("run_command", { command: "node -e \"console.log(1)\"", cwd: extParent });
+    assert.equal(stillNoCmd.isError, true);
+
+    // 3. Drive scope restriction blocks other drives even when both toggles are ON
+    b.services.setExternalAccess({ allowExternalRead: true, allowExternalWrite: true });
+    const extDrive = driveLetterOf(extFile);
+    if (process.platform === "win32" && extDrive) {
+      const otherDrive = extDrive === "Z" ? "Y" : "Z";
+      b.services.setExternalAccess({ allowedDrives: normalizeAllowedDrives([otherDrive]) });
+      const blockedDriveRead = await b.call("read_file", { path: extFile });
+      assert.equal(blockedDriveRead.isError, true);
+      assert.match(blockedDriveRead.content[0]?.text ?? "", /Drive access denied/i);
+
+      b.services.setExternalAccess({ allowedDrives: [extDrive] });
+      const allowedDriveRead = await b.call("read_file", { path: extFile });
+      assert.notEqual(allowedDriveRead.isError, true, allowedDriveRead.content[0]?.text);
+    } else {
+      b.services.setExternalAccess({ allowedDrives: [] });
+      const blockedEmptyDrive = await b.call("read_file", { path: extFile });
+      assert.equal(blockedEmptyDrive.isError, true);
+      b.services.setExternalAccess({ allowedDrives: ["*"] });
+    }
+
+    // 4. Bridge credential storage (dataDir/auth-token) ALWAYS stays forbidden
+    const readToken = await b.call("read_file", { path: dataDirToken });
+    assert.equal(readToken.isError, true);
+    assert.match(readToken.content[0]?.text ?? "", /forbidden/i);
+
+    const linkPath = path.join(extParent, "token-link.txt");
+    try {
+      await fs.symlink(dataDirToken, linkPath);
+      const readLink = await b.call("read_file", { path: linkPath });
+      assert.equal(readLink.isError, true);
+      assert.match(readLink.content[0]?.text ?? "", /forbidden|symlink|SYMLINK_ESCAPE/i);
+    } catch {
+      // Windows without Developer Mode may forbid creating file symlinks for non-admins; skip link test cleanly.
+    }
+  } finally {
+    await fs.rm(extParent, { recursive: true, force: true }).catch(() => undefined);
+    await b.close();
+  }
+});

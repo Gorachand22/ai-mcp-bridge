@@ -4,6 +4,7 @@ import { AppServices } from "./core/appServices.js";
 import { Logger } from "./logger.js";
 import { startMcpHttpServer, startMcpStdioServer } from "./mcp/server.js";
 import { isPermissionMode, type PermissionMode } from "./security/permissionManager.js";
+import { normalizeAllowedDrives } from "./security/externalAccess.js";
 
 interface CliOptions {
   transport: "http" | "stdio";
@@ -14,6 +15,9 @@ interface CliOptions {
   permissionMode: PermissionMode;
   requireAuth: boolean;
   token?: string;
+  allowExternalRead: boolean;
+  allowExternalWrite: boolean;
+  allowedDrives: string[];
   help: boolean;
 }
 
@@ -27,6 +31,11 @@ function parseArgs(argv: string[]): CliOptions {
     permissionMode: parsePermissionMode(process.env.AI_MCP_BRIDGE_MODE),
     requireAuth: process.env.AI_MCP_BRIDGE_NO_AUTH !== "1",
     token: process.env.AI_MCP_BRIDGE_TOKEN || undefined,
+    allowExternalRead: process.env.AI_MCP_BRIDGE_EXTERNAL_READ === "1",
+    allowExternalWrite: process.env.AI_MCP_BRIDGE_EXTERNAL_WRITE === "1",
+    allowedDrives: process.env.AI_MCP_BRIDGE_ALLOWED_DRIVES
+      ? normalizeAllowedDrives(process.env.AI_MCP_BRIDGE_ALLOWED_DRIVES.split(","))
+      : ["*"],
     help: false,
   };
 
@@ -76,6 +85,18 @@ function parseArgs(argv: string[]): CliOptions {
       case "--token":
         opts.token = argv[++i];
         break;
+      case "--external-read":
+        opts.allowExternalRead = true;
+        break;
+      case "--external-write":
+        opts.allowExternalWrite = true;
+        break;
+      case "--allowed-drives": {
+        const val = argv[++i];
+        if (!val) throw new Error("--allowed-drives requires a comma-separated drive list (e.g. D or D,F)");
+        opts.allowedDrives = normalizeAllowedDrives(val.split(","));
+        break;
+      }
       default:
         throw new Error(`Unknown argument: ${arg}`);
     }
@@ -120,6 +141,9 @@ Options:
                          'ask' needs an IDE to answer prompts, so headless it denies risky ops)
   --token <token>        Explicit Bearer auth token for HTTP mode
   --no-auth              Disable auth in HTTP mode (trusted localhost only)
+  --external-read        Allow read tools on paths outside open workspace(s)
+  --external-write       Allow edit/write/exec tools outside open workspace(s)
+  --allowed-drives <D,F> Restrict external paths to comma-separated drive letters
   --help, -h             Show this help message
 `);
 }
@@ -136,6 +160,11 @@ async function main(): Promise<void> {
     dataDir: opts.dataDir,
     permissionMode: opts.permissionMode,
     authToken: opts.token,
+    externalAccess: {
+      allowExternalRead: opts.allowExternalRead,
+      allowExternalWrite: opts.allowExternalWrite,
+      allowedDrives: opts.allowedDrives,
+    },
     log,
   });
   await services.bindWorkspace(opts.workspaces);

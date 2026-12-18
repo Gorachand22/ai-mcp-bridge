@@ -1,4 +1,5 @@
 /** Read-side workspace tools: listing, reading, globbing, searching and outlines. */
+import * as path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { BridgeError, toolErrorMessage } from "../core/errors.js";
@@ -7,10 +8,10 @@ import { searchInWorkspace, summarizeSearchByFile } from "../workspace/search.js
 import { globWorkspaceFiles } from "../workspace/glob.js";
 import { listWorkspaceDir } from "../workspace/listDir.js";
 import { getFileOutline } from "../workspace/outline.js";
+import { toDisplayAbsolutePath } from "../security/externalAccess.js";
 import {
   isSensitiveDirectoryPath,
   isSensitivePath,
-  normalizeRelativePath,
 } from "../security/sensitivePathDetector.js";
 import { capOutputText, okCompactJson, okText } from "./response.js";
 import { runTool, validateAuthorizedRead, type ToolHandlersContext } from "./toolRuntime.js";
@@ -37,18 +38,27 @@ export function registerWorkspaceReadTools(server: McpServer, ctx: ToolHandlersC
     async ({ path: dirPath, depth, includeHidden, maxEntries }) => {
       return runTool(ctx, "list_dir", dirPath ?? ".", async () => {
         const target = dirPath?.trim() || ".";
-        const picked = ctx.workspace.pickRootForRelative(target);
+        const picked = await security().resolvePath(target, "read");
+        if (isSensitivePath(picked.displayPath) || isSensitiveDirectoryPath(picked.displayPath)) {
+          const decision = await ctx.permissions.requestSensitiveSearchPermission(picked.displayPath);
+          if (decision === "deny") {
+            throw new BridgeError("USER_PERMISSION_DENIED", "Listing denied by policy.");
+          }
+        }
         const res = await listWorkspaceDir(picked.fs, picked.relativePath, {
           depth,
           includeHidden,
           maxEntries,
         });
+        const formatEntryPath = (entryRel: string): string =>
+          picked.isExternal ? toDisplayAbsolutePath(path.resolve(picked.fs.root, entryRel)) : entryRel;
         const lines = res.entries.map((e) => {
           const indent = "  ".repeat(e.depth - 1);
+          const display = formatEntryPath(e.path);
           if (e.type === "dir") {
-            return `${indent}[DIR]  ${e.path}/ (${e.children ?? 0} items)`;
+            return `${indent}[DIR]  ${display}/ (${e.children ?? 0} items)`;
           }
-          return `${indent}[FILE] ${e.path} (${e.size ?? 0} B)`;
+          return `${indent}[FILE] ${display} (${e.size ?? 0} B)`;
         });
         if (lines.length === 0) {
           return okText("Directory is empty.");
@@ -172,11 +182,17 @@ export function registerWorkspaceReadTools(server: McpServer, ctx: ToolHandlersC
       if (query !== undefined && query.length > 0) {
         return runTool(ctx, "search", scopePath ?? "(workspace)", async () => {
           let allowSensitive = false;
-          if (scopePath) {
-            const displayScope = normalizeRelativePath(scopePath);
-            await security().resolvePath(displayScope);
-            if (isSensitivePath(displayScope) || isSensitiveDirectoryPath(displayScope)) {
-              const decision = await ctx.permissions.requestSensitiveSearchPermission(displayScope);
+          const resolvedScope = scopePath ? await security().resolvePath(scopePath, "read") : undefined;
+          if (resolvedScope) {
+            const sensitiveScope =
+              isSensitivePath(resolvedScope.displayPath) ||
+              isSensitiveDirectoryPath(resolvedScope.displayPath) ||
+              isSensitivePath(resolvedScope.relativePath) ||
+              isSensitiveDirectoryPath(resolvedScope.relativePath);
+            if (sensitiveScope) {
+              const decision = await ctx.permissions.requestSensitiveSearchPermission(
+                resolvedScope.displayPath
+              );
               if (decision === "deny") {
                 throw new BridgeError("USER_PERMISSION_DENIED", "Search denied by policy.");
               }
@@ -197,9 +213,20 @@ export function registerWorkspaceReadTools(server: McpServer, ctx: ToolHandlersC
           };
 
           const matches: Awaited<ReturnType<typeof searchInWorkspace>> = [];
-          if (scopePath) {
-            const picked = ctx.workspace.pickRootForRelative(scopePath);
-            matches.push(...(await searchInWorkspace(picked.fs, query, picked.relativePath, searchOpts)));
+          if (resolvedScope) {
+            const rawMatches = await searchInWorkspace(
+              resolvedScope.fs,
+              query,
+              resolvedScope.relativePath,
+              searchOpts
+            );
+            matches.push(
+              ...rawMatches.map((m) =>
+                resolvedScope.isExternal
+                  ? { ...m, file: toDisplayAbsolutePath(path.resolve(resolvedScope.fs.root, m.file)) }
+                  : m
+              )
+            );
           } else {
             for (const fsApi of ctx.workspace.allFilesystems()) {
               matches.push(
@@ -242,13 +269,29 @@ export function registerWorkspaceReadTools(server: McpServer, ctx: ToolHandlersC
         const results: string[] = [];
         let truncated = false;
         if (scopePath) {
-          const picked = ctx.workspace.pickRootForRelative(scopePath);
+          const picked = await security().resolvePath(scopePath, "read");
+          const allowSensitiveGlob =
+            isSensitivePath(picked.displayPath) ||
+            isSensitiveDirectoryPath(picked.displayPath) ||
+            isSensitivePath(picked.relativePath) ||
+            isSensitiveDirectoryPath(picked.relativePath);
+          if (allowSensitiveGlob) {
+            const decision = await ctx.permissions.requestSensitiveSearchPermission(picked.displayPath);
+            if (decision === "deny") {
+              throw new BridgeError("USER_PERMISSION_DENIED", "Search denied by policy.");
+            }
+          }
           const res = await globWorkspaceFiles(picked.fs, pattern, {
             scopePath: picked.relativePath,
             exclude,
             maxResults,
+            allowSensitive: allowSensitiveGlob,
           });
-          results.push(...res.files);
+          results.push(
+            ...(picked.isExternal
+              ? res.files.map((f) => toDisplayAbsolutePath(path.resolve(picked.fs.root, f)))
+              : res.files)
+          );
           truncated = res.truncated;
         } else {
           for (const fsApi of ctx.workspace.allFilesystems()) {

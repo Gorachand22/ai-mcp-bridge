@@ -7,6 +7,11 @@ import { loadBridgeLimits, loadExecutionLimits, type BridgeLimits, type Executio
 
 import { ProcessManager } from "../execution/processManager.js";
 import { SecurityEngine } from "../security/securityEngine.js";
+import {
+  DEFAULT_EXTERNAL_ACCESS_POLICY,
+  normalizeAllowedDrives,
+  type ExternalAccessPolicy,
+} from "../security/externalAccess.js";
 import { WorkspaceManager, type WorkspaceRootInput } from "../security/workspaceManager.js";
 import { gitProviderForRoot, type GitContextProvider } from "../git/gitContextProvider.js";
 import { ToolPermissionStore, type ToolPermissionLevel } from "../security/toolPermissions.js";
@@ -52,6 +57,7 @@ export interface AppServicesOptions {
   toolOverrides?: Record<string, ToolPermissionLevel>;
   limits?: Partial<BridgeLimits>;
   executionLimits?: Partial<ExecutionLimits>;
+  externalAccess?: Partial<ExternalAccessPolicy>;
   log?: Logger;
   ideHooks?: IdeBridgeHooks;
 }
@@ -70,6 +76,7 @@ export class AppServices {
   readonly ideHooks?: IdeBridgeHooks;
 
   permissionMode: PermissionMode;
+  externalAccess: ExternalAccessPolicy;
   /** Human-in-the-loop prompt used by "ask" mode (set by the IDE host; absent when headless). */
   approver?: Approver;
   workspace!: WorkspaceManager;
@@ -83,6 +90,14 @@ export class AppServices {
     this.dataDir = options.dataDir ?? path.join(os.homedir(), ".ai-mcp-bridge");
     this.log = options.log ?? new Logger("ai-mcp-bridge", true);
     this.permissionMode = options.permissionMode ?? "turbo";
+    this.externalAccess = {
+      allowExternalRead: Boolean(options.externalAccess?.allowExternalRead ?? DEFAULT_EXTERNAL_ACCESS_POLICY.allowExternalRead),
+      allowExternalWrite: Boolean(options.externalAccess?.allowExternalWrite ?? DEFAULT_EXTERNAL_ACCESS_POLICY.allowExternalWrite),
+      allowedDrives:
+        options.externalAccess?.allowedDrives !== undefined
+          ? normalizeAllowedDrives(options.externalAccess.allowedDrives)
+          : [...DEFAULT_EXTERNAL_ACCESS_POLICY.allowedDrives],
+    };
     this.limits = loadBridgeLimits(options.limits);
     this.executionLimits = loadExecutionLimits(options.executionLimits);
     this.auth = new AuthenticationManager(this.dataDir, options.authToken);
@@ -112,8 +127,23 @@ export class AppServices {
     this.permissionMode = mode;
   }
 
+  setExternalAccess(update: Partial<ExternalAccessPolicy>): void {
+    if (update.allowExternalRead !== undefined) {
+      this.externalAccess.allowExternalRead = Boolean(update.allowExternalRead);
+    }
+    if (update.allowExternalWrite !== undefined) {
+      this.externalAccess.allowExternalWrite = Boolean(update.allowExternalWrite);
+    }
+    if (update.allowedDrives !== undefined) {
+      this.externalAccess.allowedDrives = normalizeAllowedDrives(update.allowedDrives);
+    }
+  }
+
   async bindWorkspace(folders: readonly (string | WorkspaceRootInput)[]): Promise<void> {
-    this.workspace = await WorkspaceManager.create(folders);
+    this.workspace = await WorkspaceManager.create(folders, {
+      getExternalPolicy: () => this.externalAccess,
+      forbiddenDirs: () => [this.dataDir],
+    });
     this.security = new SecurityEngine(this.workspace, this.limits);
     this.processes?.disposeAll();
     this.processes = new ProcessManager(this.executionLimits);

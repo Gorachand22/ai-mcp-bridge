@@ -1,4 +1,3 @@
-import * as path from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { BridgeError } from "../core/errors.js";
@@ -11,7 +10,6 @@ import { runCommandInSandbox } from "../execution/sandboxRunner.js";
 import { detectProject, resolveTestCommand, runTests } from "../execution/testRunner.js";
 import { resolveCommandCwd } from "../execution/workspaceCwd.js";
 import { collectWorkspaceSyntaxDiagnostics } from "../diagnostics/syntaxChecker.js";
-import { normalizeRelativePath } from "../security/sensitivePathDetector.js";
 import { okCompactJson, okText } from "./response.js";
 import type { ToolHandlersContext } from "./toolRuntime.js";
 import { runTool } from "./toolRuntime.js";
@@ -44,12 +42,13 @@ function registerRunCommand(server: McpServer, ctx: ToolHandlersContext): void {
     },
     async ({ command, test, test_script, cwd, timeout_ms, background_after_ms, shell, sandbox, dry_run }) => {
       return runTool(ctx, "run_command", cwd ?? ".", async () => {
-        const absCwd = await resolveCommandCwd(ctx.workspace, cwd);
+        const absCwd = await resolveCommandCwd(ctx.workspace, cwd, "write");
         const limits = ctx.services.executionLimits;
         const isTestMode = Boolean(test || test_script?.trim());
 
         if (isTestMode) {
-          const cmd = await resolveTestCommand(ctx.workspace.primary.root, command, test_script);
+          const testRoot = cwd?.trim() ? absCwd : ctx.workspace.primary.root;
+          const cmd = await resolveTestCommand(testRoot, command, test_script);
           const classification = classifyCommand(cmd);
           if (classification.risk === "block") {
             throw new BridgeError("COMMAND_BLOCKED", classification.reason ?? "Command is not allowed.");
@@ -67,7 +66,7 @@ function registerRunCommand(server: McpServer, ctx: ToolHandlersContext): void {
           }
           await authorizeCommand(ctx.permissions, sandbox ? `[sandbox] ${cmd}` : cmd, "run_command");
           if (sandbox) {
-            const picked = ctx.workspace.pickRootForRelative(cwd?.trim() || ".");
+            const picked = await ctx.services.security.resolvePath(cwd?.trim() || ".", "write");
             const result = await runCommandInSandbox({
               command: cmd,
               workspaceRoot: picked.fs.root,
@@ -79,7 +78,7 @@ function registerRunCommand(server: McpServer, ctx: ToolHandlersContext): void {
             return okCompactJson({ ...result, command: cmd });
           }
           const result = await runTests({
-            workspaceRoot: ctx.workspace.primary.root,
+            workspaceRoot: testRoot,
             cwd: absCwd,
             command,
             test: test_script,
@@ -114,7 +113,7 @@ function registerRunCommand(server: McpServer, ctx: ToolHandlersContext): void {
           "run_command"
         );
         if (sandbox) {
-          const picked = ctx.workspace.pickRootForRelative(cwd?.trim() || ".");
+          const picked = await ctx.services.security.resolvePath(cwd?.trim() || ".", "write");
           const result = await runCommandInSandbox({
             command,
             workspaceRoot: picked.fs.root,
@@ -170,7 +169,7 @@ function registerProcessTool(server: McpServer, ctx: ToolHandlersContext): void 
             if (!args.command?.trim()) {
               throw new BridgeError("INVALID_ARGUMENT", "command is required for action='start'.");
             }
-            const absCwd = await resolveCommandCwd(ctx.workspace, args.cwd);
+            const absCwd = await resolveCommandCwd(ctx.workspace, args.cwd, "write");
             const classification = classifyCommand(args.command);
             if (classification.risk === "block") {
               throw new BridgeError("COMMAND_BLOCKED", classification.reason ?? "Command is not allowed.");
@@ -300,11 +299,12 @@ function registerDiagnostics(server: McpServer, ctx: ToolHandlersContext): void 
         };
 
         if (file) {
-          const resolved = await ctx.workspace.resolveAbsolute(normalizeRelativePath(file));
-          const raw = ctx.services.lsp.getDiagnostics(resolved.fs.root, resolved.absolutePath);
+          const resolved = await ctx.services.security.resolvePath(file, "read");
+          const absFile = await resolved.fs.resolveRelativePath(resolved.relativePath);
+          const raw = ctx.services.lsp.getDiagnostics(resolved.fs.root, absFile);
           for (const d of raw) {
             pushItem({
-              file: relativeToWorkspace(d.fsPath, roots),
+              file: ctx.workspace.toDisplayPath(d.fsPath, "read") ?? resolved.displayPath,
               line: d.line,
               column: d.column,
               severity: d.severity,
@@ -318,7 +318,7 @@ function registerDiagnostics(server: McpServer, ctx: ToolHandlersContext): void 
             const raw = ctx.services.lsp.getDiagnostics(root);
             for (const d of raw) {
               pushItem({
-                file: relativeToWorkspace(d.fsPath, roots),
+                file: ctx.workspace.toDisplayPath(d.fsPath, "read") ?? d.fsPath,
                 line: d.line,
                 column: d.column,
                 severity: d.severity,
@@ -398,6 +398,7 @@ async function getWorkspaceInfoSnapshot(ctx: ToolHandlersContext) {
     name: ctx.workspace.roots.map((r) => r.name).join(", "),
     workspaceRoot: ctx.workspace.primary.root,
     workspaceFolders: ctx.workspace.roots,
+    externalAccess: ctx.services.externalAccess,
     projectKind: project.kind,
     packageManager: project.packageManager ?? null,
     gitIsRepo: gitOverview.isRepository,
@@ -471,16 +472,4 @@ function registerWorkspaceTool(server: McpServer, ctx: ToolHandlersContext): voi
         }
       })
   );
-}
-
-function relativeToWorkspace(fsPath: string, roots: string[]): string {
-  const normalizedTarget = path.resolve(fsPath);
-  for (const root of roots) {
-    const normalizedRoot = path.resolve(root);
-    const rel = path.relative(normalizedRoot, normalizedTarget);
-    if (!rel.startsWith("..") && !path.isAbsolute(rel)) {
-      return rel.replace(/\\/g, "/");
-    }
-  }
-  return fsPath;
 }

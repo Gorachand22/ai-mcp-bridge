@@ -119,7 +119,7 @@ export function registerAgentTools(server: McpServer, ctx: ToolHandlersContext):
           }
         }
         const url = args.url ? assertLocalUrl(args.url) : undefined;
-        const filePath = args.path ? await ctx.services.security.resolvePath(args.path) : undefined;
+        const filePath = args.path ? await ctx.services.security.resolvePath(args.path, "read") : undefined;
         const procs = ctx.services.processes;
         let cursors: { out: number; err: number } | undefined;
         if (args.processId) {
@@ -255,6 +255,11 @@ export function registerAgentTools(server: McpServer, ctx: ToolHandlersContext):
           version: SERVER_VERSION,
           client: ctx.getClientLabel(),
           permissionMode: s.permissionMode,
+          externalAccess: {
+            allowRead: s.externalAccess.allowExternalRead,
+            allowWrite: s.externalAccess.allowExternalWrite,
+            allowedDrives: s.externalAccess.allowedDrives,
+          },
           whatThisMeansForYou: modeHelp[s.permissionMode],
           workspace: {
             roots: s.workspace.roots.map((r) => ({ name: r.name, path: r.path })),

@@ -143,6 +143,34 @@
           </div>
           <label class="switch"><input id="queryTokenToggle" type="checkbox" /><span class="slider"></span></label>
         </div>
+        <div class="setting-row" style="align-items:flex-start;flex-direction:column;gap:8px">
+          <div style="width:100%">
+            <div class="label-strong">Work with other folders</div>
+            <div class="muted">Let remote AI access folders outside open workspace(s). Both toggles default OFF; bridge auth storage always stays protected.</div>
+          </div>
+          <div class="setting-row" style="width:100%;margin-top:2px;border-top:none;padding-top:4px">
+            <div>
+              <div class="label-strong">Allow external read</div>
+              <div class="muted">Read files, list folders, search, symbols, diagnostics, and git status outside workspace.</div>
+            </div>
+            <label class="switch"><input id="externalReadToggle" type="checkbox" aria-label="Allow external read" /><span class="slider"></span></label>
+          </div>
+          <div class="setting-row" style="width:100%;margin-top:2px;border-top:none;padding-top:2px">
+            <div>
+              <div class="label-strong">Allow external write &amp; run</div>
+              <div class="muted">Edit, create, move, delete files, git stage/commit, and run commands outside workspace.</div>
+            </div>
+            <label class="switch"><input id="externalWriteToggle" type="checkbox" aria-label="Allow external write and run" /><span class="slider"></span></label>
+          </div>
+          <div style="width:100%;padding-top:4px">
+            <div class="row between" style="margin-bottom:6px">
+              <span class="label-strong">Drive scope</span>
+              <button id="refreshDrivesBtn" class="xs" title="Rescan connected drives">Refresh drives</button>
+            </div>
+            <div id="drivePills" class="pill-group"></div>
+            <div class="muted" id="driveScopeHint" style="margin-top:5px"></div>
+          </div>
+        </div>
         <div class="setting-row">
           <div>
             <div class="label-strong">HTTP port</div>

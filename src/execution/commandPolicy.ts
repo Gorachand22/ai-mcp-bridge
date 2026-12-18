@@ -27,7 +27,7 @@ const BLOCK_PATTERNS: { pattern: RegExp; reason: string }[] = [
     reason: "Destructive system-wide commands are blocked.",
   },
   {
-    pattern: /\b(ai[-_]?mcp[-_]?bridge|aimcp)\b.*\b(auth|token|secret)/i,
+    pattern: /\bAI_MCP_BRIDGE_TOKEN\b|\.ai-mcp-bridge[/\\]|globalStorage[/\\][^"'`\s]*ai[-_]?mcp[-_]?bridge/i,
     reason: "Attempting to extract bridge authentication credentials is blocked.",
   },
   {
